@@ -44,6 +44,7 @@ struct State {
     events: Vec<LearningEvent>,
     ledger: Ledger,
     nodes: HashMap<String, String>, // node_id -> last heartbeat JSON summary
+    log_path: Option<String>,
 }
 
 impl State {
@@ -54,6 +55,7 @@ impl State {
             events: Vec::new(),
             ledger: Ledger::new(),
             nodes: HashMap::new(),
+            log_path: std::env::var("TAZUP_CHAT_LOG").ok(),
         };
         // Seed text so the first visitor meets something that can babble.
         // The seed itself is a public learning event — no secret training.
@@ -64,6 +66,24 @@ impl State {
              for the benefit of all life. talk to me and watch me learn. ",
         );
         s.events.push(ev);
+        // Replay the append-only public chat log (if configured) so the
+        // model and history survive restarts. Efficiency doctrine: one
+        // small append per message, never a whole-state rewrite.
+        if let Some(path) = s.log_path.clone() {
+            if let Ok(contents) = std::fs::read_to_string(&path) {
+                for line in contents.lines() {
+                    let (Some(author), Some(text)) = (
+                        json_string_field(line, "author"),
+                        json_string_field(line, "text"),
+                    ) else { continue };
+                    let reply = json_string_field(line, "reply").unwrap_or_default();
+                    let ev = s.model.learn("chat-replay", &format!("{text} "));
+                    s.events.push(ev);
+                    let seq = s.messages.len() as u64 + 1;
+                    s.messages.push(Message { seq, author, text, reply });
+                }
+            }
+        }
         s
     }
 }
@@ -248,6 +268,24 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 text: text.clone(),
                 reply: reply.clone(),
             });
+            if let Some(path) = st.log_path.clone() {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let line = format!(
+                    "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\"}}\n",
+                    ts,
+                    json_escape(client_ip),
+                    json_escape(&author),
+                    json_escape(&text),
+                    json_escape(&reply)
+                );
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = f.write_all(line.as_bytes());
+                }
+                eprintln!("[chat] ts={ts} ip={client_ip} author={author} chars={}", text.chars().count());
+            }
             let account = format!("user:{author}");
             let tx = st
                 .ledger
