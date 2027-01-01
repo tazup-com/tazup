@@ -603,7 +603,7 @@ impl HybridModel {
                 // generic cue alone must not flood the candidate set.
                 let max_support = raw_assoc.values().map(|v| v.1).max().unwrap_or(0);
                 for (w, (v, support)) in raw_assoc.into_iter()
-                    .filter(|(w, (v, support))| *v > 0.0 && *w != "name" && (max_support < 2 || *support >= 2))
+                    .filter(|(w, (v, support))| *v > 0.0 && *w != "name" && *w != "says" && (max_support < 2 || *support >= 2))
                 {
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
                     list[idx].push((w.to_string(), v / 4.0)); // unsaturated score: cap killed discrimination
