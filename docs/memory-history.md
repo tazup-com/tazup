@@ -11,3 +11,7 @@ preschool restart with teacher-only learning until ready.
 Old log archived on VM and published here. Wipe = restart
 learning, not erase history. Any future wipe gets a notice
 here with reason before it happens.
+
+Principle (founder 2027-01-01): everything in public by
+default unless there is a good reason not to. Exceptions:
+secrets/credentials, private personal data, security details.
