@@ -682,7 +682,7 @@ impl HybridModel {
                             // Recency: later prompt words carry the
                             // question's focus ("...live in" -> place).
                             let recency = RECENCY_W.powi((self.token_pos - 1 - cue_pos).max(0) as i32);
-                            e.0 += pmi * idf / 4.0 * recency;
+                            e.0 += pmi * idf / 4.0 * recency * if cue_pos == 0 { 2.0 } else { 1.0 };
                             if Some(cue.as_str()) == rarest { e.1 += 1; }
                             if let Some(ds) = self.assoc_dir.get(cue).and_then(|d| d.get(cand)) {
                                 let pmi_dir = (1.0 + ds * self.total_words as f64

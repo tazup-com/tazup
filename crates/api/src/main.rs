@@ -63,7 +63,7 @@ impl State {
         };
         // Seed text so the first visitor meets something that can babble.
         // The seed itself is a public learning event — no secret training.
-        let ev = s.model.learn(
+        let ev = s.model.learn_without_binding(
             "seed",
             "hello. i am learning in public. every conversation teaches me. \
              tazup is a movement to raise an ai on devices people provision, \
@@ -83,7 +83,13 @@ impl State {
                     let reply = json_string_field(line, "reply").unwrap_or_default();
                     let learned = json_string_field(line, "learned").unwrap_or_default();
                     let ev = if learned.is_empty() {
-                        s.model.learn("chat-replay", &format!("{} {text} ", author_token(&author)))
+                        if (!text.contains('.') && !text.contains('!')
+                            && text.split_whitespace().count() <= 8)
+                            || text.to_lowercase().contains("wrong") {
+                            s.model.learn_without_binding("chat-replay", &format!("{} {text} ", author_token(&author)))
+                        } else {
+                            s.model.learn("chat-replay", &format!("{} {text} ", author_token(&author)))
+                        }
                     } else {
                         s.model.learn("url-replay", &learned)
                     };
@@ -496,7 +502,20 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                     json_escape(&format!("{reply} (learning is closed to outside teaching for now; i am in preschool.)"))
                 ));
             }
-            let event = st.model.learn("chat", &format!("{seed} "));
+            // Quiz pollution fix (structural, no word lists): a
+            // short message with no sentence punctuation is a
+            // question/prompt, not teaching — char layer learns,
+            // word binding does not. Statements (punctuated or
+            // long) and corrections teach content.
+            let word_count = text.split_whitespace().count();
+            let is_quiz = (!text.contains('.') && !text.contains('!')
+                && word_count <= 8)
+                || text.to_lowercase().contains("wrong");
+            let event = if is_quiz {
+                st.model.learn_without_binding("chat", &format!("{seed} "))
+            } else {
+                st.model.learn("chat", &format!("{seed} "))
+            };
             st.events.push(event.clone());
             let seq = st.messages.len() as u64 + 1;
             st.messages.push(Message {
