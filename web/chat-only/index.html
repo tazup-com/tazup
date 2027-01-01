@@ -10,6 +10,7 @@ input{padding:.6rem;font-size:1rem}#author{width:9rem}#text{flex:1;min-width:14r
 button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 .note{opacity:.75;font-size:.9rem}
 </style></head><body>
+<p class="note" id="deploy-stamp">deploy __DEPLOY_NUM__ · __DEPLOY_TIME__</p>
 <h1>Tazup</h1>
 <p class="note">Pre-alpha. Every message here is public, and every message teaches it.</p>
 <form id="chat-form">
@@ -24,7 +25,6 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 <p class="note" id="learn-status"></p>
 <div id="messages">Loading…</div>
 <p class="note" id="status"></p>
-<p class="note" id="deploy-stamp">deploy __DEPLOY_NUM__ · __DEPLOY_TIME__</p>
 <script>
 const API="https://api.tazup.com";
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
