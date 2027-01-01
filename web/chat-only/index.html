@@ -4,7 +4,7 @@
 <title>Tazup</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;line-height:1.5}
-.msg{margin:.8rem 0}.author{font-weight:700}.reply{margin-left:1.5rem;opacity:.85}
+.msg{margin:.8rem 0}.ts{opacity:.6;font-size:.8rem}.author{font-weight:700}.reply{margin-left:1.5rem;opacity:.85}
 form{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1rem}
 input{padding:.6rem;font-size:1rem}#author{width:9rem}#text{flex:1;min-width:14rem}
 button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
@@ -13,7 +13,7 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 <p class="note" id="deploy-stamp">deploy __DEPLOY_NUM__ · __DEPLOY_TIME__</p>
 <h1>Tazup</h1>
 <p class="note">An open-source AI being raised in public. It is in preschool: you can watch and talk, but only its teachers can teach it until it is ready. Current goal: learn to write hello world in Rust, on the way to building itself. <a href="https://github.com/tazup-com/tazup">Manifesto &amp; code on GitHub</a></p>
-<p class="note">Education in public: every teacher lesson below is its upbringing, visible to all. Current curriculum: preschool language + first Rust code lessons. Scores and plan: <a href="https://github.com/tazup-com/tazup/blob/main/docs/hello-rust-plan.md">hello-Rust plan</a> · <a href="https://github.com/tazup-com/tazup/blob/main/docs/brain-quality-tests.md">brain tests</a></p>
+<p class="note">Education in public: every teacher lesson below is its upbringing, visible to all. Current curriculum: preschool language + first Rust code lessons. Scores and plan: <a href="https://github.com/tazup-com/tazup/blob/main/docs/hello-rust-plan.md">hello-Rust plan</a> · <a href="https://github.com/tazup-com/tazup/blob/main/docs/brain-quality-tests.md">brain tests</a> · <a href="https://github.com/tazup-com/tazup/blob/main/docs/memory-history.md">memory history &amp; wipe notice</a></p>
 <p class="note">Pre-alpha. Teacher messages here are public and teach it; visitor messages are answered but not learned from (preschool).</p>
 <form id="chat-form">
 <input id="author" placeholder="your name" maxlength="40">
@@ -30,14 +30,17 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 <script>
 const API="https://api.tazup.com";
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let shown=10; // messages visible; Show more adds 50, preserved across refresh
+const fmtTs=ts=>ts?new Date(ts*1000).toISOString().slice(0,16).replace("T"," ")+" UTC":"";
+function showMore(){shown+=50;refresh();}
 async function refresh(){
  try{
   const [m,s]=await Promise.all([fetch(API+"/messages").then(r=>r.json()),fetch(API+"/status").then(r=>r.json())]);
-  const render=x=>`<div class="msg"><span class="author">${esc(x.author)}</span> ${esc(x.text)}<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div></div>`;
+  const render=x=>`<div class="msg"><span class="author">${esc(x.author)}</span> <span class="ts">${fmtTs(x.ts)}</span> ${esc(x.text)}<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div></div>`;
   const rev=[...m.messages].reverse();
   document.getElementById("messages").innerHTML=rev.length?
-   rev.slice(0,10).map(render).join("")+
-   (rev.length>10?`<details><summary>Show ${rev.length-10} older messages</summary>${rev.slice(10).map(render).join("")}</details>`:"")
+   rev.slice(0,shown).map(render).join("")+
+   (rev.length>shown?`<button type="button" onclick="showMore()">Show more (${rev.length-shown} older messages)</button>`:"")
    :"<p>No public conversations yet. Be the first teacher.</p>";
   document.getElementById("status").textContent=`characters learned: ${s.total_chars_learned.toLocaleString()} · contexts: ${s.contexts.toLocaleString()} · messages: ${s.messages} · nodes provisioned: ${s.nodes} · test credits issued: ${(s.total_issued_micro/1e6).toFixed(2)} · books balance: ${s.books_balance?'yes':'NO'}`;
  }catch(e){document.getElementById("messages").textContent="Waking up… (API not reachable yet)";}

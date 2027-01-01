@@ -35,6 +35,7 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 #[derive(Clone)]
 struct Message {
     seq: u64,
+    ts: u64,
     author: String,
     text: String,
     reply: String,
@@ -80,6 +81,7 @@ impl State {
                         json_string_field(line, "author"),
                         json_string_field(line, "text"),
                     ) else { continue };
+                    let ts = json_number_field(line, "ts").unwrap_or(0).max(0) as u64;
                     let reply = json_string_field(line, "reply").unwrap_or_default();
                     let learned = json_string_field(line, "learned").unwrap_or_default();
                     let ev = if learned.is_empty() {
@@ -95,7 +97,7 @@ impl State {
                     };
                     s.events.push(ev);
                     let seq = s.messages.len() as u64 + 1;
-                    s.messages.push(Message { seq, author, text, reply });
+                    s.messages.push(Message { seq, ts, author, text, reply });
                 }
             }
         }
@@ -336,9 +338,9 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
     );
     let msg_text = format!("📖 learn from {url}");
     let seq = st.messages.len() as u64 + 1;
-    st.messages.push(Message { seq, author: author.clone(), text: msg_text.clone(), reply: reply.clone() });
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone() });
     if let Some(path) = st.log_path.clone() {
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let line = format!(
             "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"learned\":\"{}\"}}\n",
             ts, json_escape(client_ip), json_escape(&author),
@@ -394,8 +396,9 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 .iter()
                 .map(|m| {
                     format!(
-                        "{{\"seq\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\"}}",
+                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\"}}",
                         m.seq,
+                        m.ts,
                         json_escape(&m.author),
                         json_escape(&m.text),
                         json_escape(&m.reply)
@@ -518,17 +521,15 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             };
             st.events.push(event.clone());
             let seq = st.messages.len() as u64 + 1;
+            let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             st.messages.push(Message {
                 seq,
+                ts,
                 author: author.clone(),
                 text: text.clone(),
                 reply: reply.clone(),
             });
             if let Some(path) = st.log_path.clone() {
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
                 let line = format!(
                     "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\"}}\n",
                     ts,
