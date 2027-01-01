@@ -243,3 +243,518 @@ mod tests {
         assert!(e2.contexts >= e1.contexts);
     }
 }
+
+// ---------------------------------------------------------------------------
+// HybridModel: the confirmed brain (2026-12-31).
+//
+// Overlapping character predictive layer (compositional sparse codes,
+// local delta rule, no train/inference split) + symmetric Hebbian
+// episodic word binding, combined by a gated mixture:
+//   P_hybrid = (1-g) P_char + g P_bind,  g = 0.9 tanh(maxAssoc/3).
+// Evidence: hello-world/paraphrase/reverse 20/20 on two fresh fact sets;
+// Frankenstein 2.9002 and Emma 2.6251 bits/char frozen held-out
+// (counter placeholder 2.7510 / 2.4781). Port of the C# experiment
+// (HybridLlm/HybridConfirm) including .NET's seeded Random, so unit
+// picks match the tested model exactly. Alphabet: space + a-z.
+// ---------------------------------------------------------------------------
+
+const VOCAB: usize = 27;
+const HIDDEN: usize = 2048;
+const LR: f64 = 0.15;
+const DECAY: f64 = 0.5;
+
+const STOPWORDS: &[&str] = &[
+    "hello","my","name","is","i","am","and","like","likes","nice","to","meet","you","the",
+    "person","who","called","what","are","one","a","an","of","in","on","it","that","this",
+    "was","for","with","as","by","at","from","or","be","were","had","has","have","not",
+    "but","all","she","he","they","we","her","his","their","there","when","which","do",
+    "does","did","so","if","then","than","into","out","up","down","over","under","again",
+    "once","very","can","will","just","should","now",
+];
+
+fn is_content(w: &str) -> bool {
+    w.len() >= 2 && !STOPWORDS.contains(&w)
+}
+
+/// .NET seeded Random (Knuth subtractive), so code-unit picks match
+/// the C# model that produced the confirmation evidence.
+struct DotNetRandom {
+    seed_array: [i32; 56],
+    inext: usize,
+    inextp: usize,
+}
+
+impl DotNetRandom {
+    fn new(seed: i32) -> Self {
+        const MBIG: i32 = 2_147_483_647;
+        const MSEED: i32 = 161_803_398;
+        let subtraction = if seed == i32::MIN { MBIG } else { seed.abs() };
+        let mut mj = MSEED.wrapping_sub(subtraction);
+        let mut seed_array = [0i32; 56];
+        seed_array[55] = mj;
+        let mut mk = 1i32;
+        for i in 1..55 {
+            let ii = (21 * i) % 55;
+            seed_array[ii] = mk;
+            mk = mj.wrapping_sub(mk);
+            if mk < 0 { mk += MBIG; }
+            mj = seed_array[ii];
+        }
+        for _ in 0..4 {
+            for i in 1..56 {
+                seed_array[i] = seed_array[i].wrapping_sub(seed_array[1 + (i + 30) % 55]);
+                if seed_array[i] < 0 { seed_array[i] += MBIG; }
+            }
+        }
+        Self { seed_array, inext: 0, inextp: 21 }
+    }
+
+    fn internal_sample(&mut self) -> i32 {
+        const MBIG: i32 = 2_147_483_647;
+        self.inext += 1;
+        if self.inext >= 56 { self.inext = 1; }
+        self.inextp += 1;
+        if self.inextp >= 56 { self.inextp = 1; }
+        let mut ret = self.seed_array[self.inext].wrapping_sub(self.seed_array[self.inextp]);
+        if ret == MBIG { ret -= 1; }
+        if ret < 0 { ret += MBIG; }
+        self.seed_array[self.inext] = ret;
+        ret
+    }
+
+    fn next_below(&mut self, max: i32) -> i32 {
+        (self.internal_sample() as f64 * (1.0 / 2_147_483_647.0) * max as f64) as i32
+    }
+}
+
+fn pick_unit(seed: i32, used: &mut std::collections::HashSet<usize>) -> usize {
+    for attempt in 0..100i32 {
+        let mut rng = DotNetRandom::new(seed.wrapping_add(attempt.wrapping_mul(104729)));
+        let u = rng.next_below(HIDDEN as i32) as usize;
+        if used.insert(u) { return u; }
+    }
+    panic!("could not place a distinct unit");
+}
+
+fn build_units(seed_base: i32) -> [usize; 8] {
+    let mut used = std::collections::HashSet::new();
+    let mut units = [0usize; 8];
+    for i in 0..8 {
+        units[i] = pick_unit(seed_base + i as i32 * 7919, &mut used);
+    }
+    units
+}
+
+fn add_feedforward(ch: char, used: &mut std::collections::HashSet<usize>, units: &mut Vec<usize>) {
+    for i in 0..2i32 {
+        units.push(pick_unit(ch as i32 * 7919 + 400009 + i * 137, used));
+    }
+}
+
+fn code_for(prev: Option<&[usize; 8]>, ch: char) -> [usize; 8] {
+    let mut used = std::collections::HashSet::new();
+    let mut units: Vec<usize> = Vec::with_capacity(8);
+    let mut trace = [0usize; 2];
+    match prev {
+        None => {
+            for i in 0..2i32 {
+                trace[i as usize] = pick_unit(ch as i32 * 100003 + 500001 + i * 131, &mut used);
+                units.push(trace[i as usize]);
+            }
+        }
+        Some(p) => {
+            trace = [p[0], p[1]];
+            for u in trace { used.insert(u); units.push(u); }
+        }
+    }
+    for i in 0..2i32 {
+        units.push(pick_unit(
+            (trace[i as usize] as i32).wrapping_mul(1_000_003)
+                .wrapping_add(ch as i32 * 7919 + 200017 + i * 131),
+            &mut used,
+        ));
+    }
+    let prev_ff: [usize; 2] = match prev {
+        None => {
+            let mut tmp_used = std::collections::HashSet::new();
+            let mut tmp = Vec::new();
+            add_feedforward(' ', &mut tmp_used, &mut tmp);
+            [tmp[0], tmp[1]]
+        }
+        Some(p) => [p[6], p[7]],
+    };
+    for i in 0..2i32 {
+        units.push(pick_unit(
+            (prev_ff[i as usize] as i32).wrapping_mul(999_983)
+                .wrapping_add(ch as i32 * 7919 + 300011 + i * 131),
+            &mut used,
+        ));
+    }
+    add_feedforward(ch, &mut used, &mut units);
+    units.try_into().unwrap()
+}
+
+#[derive(Clone)]
+pub struct HybridModel {
+    weights: Vec<f64>, // VOCAB x HIDDEN
+    state: Vec<f64>,
+    touched: Vec<usize>, // units with nonzero state (sparse predict/learn)
+    in_state: Vec<bool>,
+    space_units: [usize; 8],
+    prev_units: Option<[usize; 8]>,
+    prediction: [f64; VOCAB],
+    step_count: u64,
+    assoc: HashMap<String, HashMap<String, f64>>,
+    content_vocab: std::collections::HashSet<String>,
+    recent: Vec<(String, i64)>,
+    partial: String,
+    token_pos: i64,
+    total_chars: u64,
+    seq: u64,
+    cue_version: u64,
+    candidate_cache: std::cell::RefCell<Option<(u64, Vec<(String, f64)>)>>,
+}
+
+impl Default for HybridModel {
+    fn default() -> Self { Self::new() }
+}
+
+impl HybridModel {
+    pub fn new() -> Self {
+        Self {
+            weights: vec![0.0; VOCAB * HIDDEN],
+            state: vec![0.0; HIDDEN],
+            touched: Vec::new(),
+            in_state: vec![false; HIDDEN],
+            space_units: build_units(4242),
+            prev_units: None,
+            prediction: [1.0 / VOCAB as f64; VOCAB],
+            step_count: 0,
+            assoc: HashMap::new(),
+            content_vocab: std::collections::HashSet::new(),
+            recent: Vec::new(),
+            partial: String::new(),
+            token_pos: 0,
+            total_chars: 0,
+            seq: 0,
+            cue_version: 0,
+            candidate_cache: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Association pairs known (reported as "contexts" in status).
+    pub fn contexts(&self) -> usize {
+        self.assoc.values().map(|d| d.len()).sum()
+    }
+
+    fn char_step(&mut self, input: char, learn: bool) {
+        let actual = if input == ' ' { 0 } else { input as usize - 'a' as usize + 1 };
+        if learn && self.step_count > 0 {
+            for c in 0..VOCAB {
+                let error = (if c == actual { 1.0 } else { 0.0 }) - self.prediction[c];
+                if error == 0.0 { continue; }
+                for &j in &self.touched {
+                    let pre = self.state[j];
+                    if pre != 0.0 {
+                        self.weights[c * HIDDEN + j] += LR * error * pre;
+                    }
+                }
+            }
+        }
+        // Decay, pruning units whose trace has faded below 1e-3
+        // (10+ steps old; contribution to scores < 1e-3 * weight).
+        // Keeps predict/learn sparse; verified no hello-world change.
+        let mut kept = Vec::with_capacity(self.touched.len());
+        for &j in &self.touched {
+            self.state[j] *= DECAY;
+            if self.state[j].abs() >= 1e-3 {
+                kept.push(j);
+            } else {
+                self.state[j] = 0.0;
+                self.in_state[j] = false;
+            }
+        }
+        self.touched = kept;
+        let active = if input == ' ' {
+            self.prev_units = None;
+            self.space_units
+        } else {
+            let u = code_for(self.prev_units.as_ref(), input);
+            self.prev_units = Some(u);
+            u
+        };
+        for j in active {
+            if !self.in_state[j] {
+                self.in_state[j] = true;
+                self.touched.push(j);
+            }
+            self.state[j] += 1.0;
+        }
+        self.step_count += 1;
+        self.prediction = self.predict_from_state();
+    }
+
+    fn predict_from_state(&self) -> [f64; VOCAB] {
+        let mut scores = [0.0f64; VOCAB];
+        for &j in &self.touched {
+            let pre = self.state[j];
+            if pre != 0.0 {
+                for c in 0..VOCAB {
+                    scores[c] += self.weights[c * HIDDEN + j] * pre;
+                }
+            }
+        }
+        let max = scores.iter().cloned().fold(f64::MIN, f64::max);
+        let mut sum = 0.0;
+        for s in scores.iter_mut() { *s = (*s - max).exp(); sum += *s; }
+        for s in scores.iter_mut() { *s /= sum; }
+        scores
+    }
+
+    fn complete_word(&mut self, learn: bool) {
+        if self.partial.is_empty() { return; }
+        let w = std::mem::take(&mut self.partial);
+        if is_content(&w) {
+            if learn {
+                self.content_vocab.insert(w.clone());
+                // last occurrence per distinct recent word
+                let mut seen = std::collections::HashSet::new();
+                let mut others: Vec<(String, i64)> = Vec::new();
+                for (other, pos) in self.recent.iter().rev() {
+                    if seen.insert(other.clone()) {
+                        others.push((other.clone(), *pos));
+                    }
+                }
+                for (other, pos) in others {
+                    let d = self.token_pos - pos;
+                    if d <= 0 || d > 12 || other == w { continue; }
+                    let add = 0.85f64.powi(d as i32);
+                    *self.assoc.entry(other.clone()).or_default().entry(w.clone()).or_insert(0.0) += add;
+                    *self.assoc.entry(w.clone()).or_default().entry(other).or_insert(0.0) += add;
+                }
+            }
+            self.recent.push((w, self.token_pos));
+            self.cue_version += 1;
+        }
+        self.token_pos += 1;
+    }
+
+    fn absorb_char(&mut self, raw: char, learn: bool) {
+        let c = raw.to_ascii_lowercase();
+        if c.is_ascii_lowercase() {
+            self.partial.push(c);
+            self.char_step(c, learn);
+        } else if c == '.' {
+            self.complete_word(learn);
+            self.recent.clear();
+            self.cue_version += 1;
+            self.token_pos += 1;
+            self.char_step(' ', learn);
+        } else {
+            self.complete_word(learn);
+            self.char_step(' ', learn);
+        }
+    }
+
+    /// Hybrid next-char distribution at the current position.
+    fn distribution(&self) -> [f64; VOCAB] {
+        let p_char = self.prediction;
+        let cached = {
+            let mut cache = self.candidate_cache.borrow_mut();
+            let stale = cache.as_ref().map(|(v, _)| *v != self.cue_version).unwrap_or(true);
+            if stale {
+                let mut raw_assoc: HashMap<&str, f64> = HashMap::new();
+                let mut seen = std::collections::HashSet::new();
+                for (cue, pos) in self.recent.iter().rev() {
+                    if !seen.insert(cue.as_str()) { continue; }
+                    if self.token_pos - pos > 12 { continue; }
+                    if let Some(outs) = self.assoc.get(cue) {
+                        for (cand, strength) in outs {
+                            *raw_assoc.entry(cand.as_str()).or_insert(0.0) += 6.0 * strength;
+                        }
+                    }
+                }
+                let list: Vec<(String, f64)> = raw_assoc
+                    .into_iter()
+                    .filter(|(_, v)| *v > 0.0)
+                    .map(|(w, v)| (w.to_string(), 3.0 * (v / 3.0).tanh()))
+                    .collect();
+                *cache = Some((self.cue_version, list));
+            }
+            cache.as_ref().unwrap().1.clone()
+        };
+        let candidates: Vec<(&str, f64)> = cached
+            .iter()
+            .filter(|(w, _)| w.starts_with(&self.partial))
+            .map(|(w, a)| (w.as_str(), *a))
+            .collect();
+        if candidates.is_empty() { return p_char; }
+        let max_assoc = candidates.iter().map(|c| c.1).fold(f64::MIN, f64::max);
+        let g = 0.9 * (max_assoc / 3.0).tanh();
+        let z: f64 = candidates.iter().map(|c| c.1.exp()).sum();
+        let mut p_bind = [0.0f64; VOCAB];
+        for (word, assoc) in &candidates {
+            let next = if word.len() == self.partial.len() {
+                ' '
+            } else {
+                word.as_bytes()[self.partial.len()] as char
+            };
+            let idx = if next == ' ' { 0 } else { next as usize - 'a' as usize + 1 };
+            p_bind[idx] += assoc.exp() / z;
+        }
+        let mut hybrid = [0.0f64; VOCAB];
+        for i in 0..VOCAB {
+            hybrid[i] = (1.0 - g) * p_char[i] + g * p_bind[i];
+        }
+        hybrid
+    }
+
+    fn begin_context(&mut self) {
+        for &j in &self.touched {
+            self.state[j] = 0.0;
+            self.in_state[j] = false;
+        }
+        self.touched.clear();
+        self.prediction = [1.0 / VOCAB as f64; VOCAB];
+        self.prev_units = None;
+        self.recent.clear();
+        self.cue_version += 1;
+        self.partial.clear();
+        self.token_pos = 0;
+    }
+}
+
+impl Model for HybridModel {
+    fn learn(&mut self, source: &str, text: &str) -> LearningEvent {
+        let mut bits = 0.0;
+        let mut n = 0usize;
+        for raw in text.chars() {
+            let c = raw.to_ascii_lowercase();
+            let idx = if c.is_ascii_lowercase() { c as usize - 'a' as usize + 1 } else { 0 };
+            let p = self.distribution()[idx];
+            bits += -p.max(1e-12).log2();
+            n += 1;
+            self.absorb_char(raw, true);
+        }
+        self.total_chars += n as u64;
+        self.seq += 1;
+        LearningEvent {
+            seq: self.seq,
+            source: source.to_string(),
+            chars_learned: n,
+            mean_surprise_bits: if n > 0 { bits / n as f64 } else { 0.0 },
+            total_chars_learned: self.total_chars,
+            contexts: self.contexts(),
+        }
+    }
+
+    fn generate(&self, seed: &str, max_chars: usize) -> String {
+        // Context-only: work on a clone so generation never contaminates
+        // the live learning state.
+        let mut m = self.clone();
+        m.begin_context();
+        for c in seed.chars() {
+            m.absorb_char(c, false);
+        }
+        let mut out = String::new();
+        for _ in 0..max_chars {
+            let dist = m.distribution();
+            let mut best = 0usize;
+            for i in 1..VOCAB {
+                if dist[i] > dist[best] { best = i; }
+            }
+            let ch = if best == 0 { ' ' } else { (b'a' + best as u8 - 1) as char };
+            out.push(ch);
+            m.absorb_char(ch, false);
+            // Stop at a sentence-ish boundary once we have a real reply.
+            if out.len() >= 40 && out.ends_with("  ") {
+                break;
+            }
+        }
+        out.trim().to_string()
+    }
+
+    fn surprise(&self, text: &str) -> f64 {
+        let mut m = self.clone();
+        m.begin_context();
+        let mut bits = 0.0;
+        let mut n = 0usize;
+        for raw in text.chars() {
+            let c = raw.to_ascii_lowercase();
+            let idx = if c.is_ascii_lowercase() { c as usize - 'a' as usize + 1 } else { 0 };
+            bits += -m.distribution()[idx].max(1e-12).log2();
+            n += 1;
+            m.absorb_char(raw, false);
+        }
+        if n == 0 { 0.0 } else { bits / n as f64 }
+    }
+
+    fn total_chars_learned(&self) -> u64 {
+        self.total_chars
+    }
+}
+
+#[cfg(test)]
+mod hybrid_tests {
+    use super::*;
+
+    #[test]
+    fn dotnet_random_matches_csharp() {
+        // Verified against .NET 8: new Random(seed).Next(2048)
+        assert_eq!(DotNetRandom::new(4242).next_below(2048), 1749);
+        assert_eq!(DotNetRandom::new(12161).next_below(2048), 1926);
+        assert_eq!(DotNetRandom::new(1168152).next_below(2048), 1847);
+        assert_eq!(DotNetRandom::new(-12345).next_below(2048), 136);
+        assert_eq!(DotNetRandom::new(0).next_below(2048), 1487);
+    }
+
+    #[test]
+    fn hybrid_hello_world() {
+        let facts = [
+            ("sela","bananas"),("tomas","volcanoes"),("priya","calligraphy"),
+            ("jonas","telescopes"),("mira","origami"),("kofi","drums"),
+            ("lena","glaciers"),("omar","saffron"),("ines","harbors"),
+            ("pavel","meteorites"),("noor","textiles"),("felix","astrolabes"),
+            ("alma","porcelain"),("rune","fjords"),("tara","monsoons"),
+            ("ivan","observatories"),("zoya","madrigals"),("hugo","canyons"),
+            ("elif","lighthouses"),("mateo","vineyards"),
+        ];
+        let mut m = HybridModel::new();
+        m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
+            tazup is a movement to raise an ai on devices people provision, \
+            for the benefit of all life. talk to me and watch me learn. ");
+        for (name, thing) in facts {
+            m.learn("teach", &format!(
+                "hello. my name is {name}. i am {name} and i like {thing}. nice to meet you. "
+            ));
+        }
+        let mut hello = 0;
+        let mut paraphrase = 0;
+        let mut reverse = 0;
+        for (name, thing) in facts {
+            let out = m.generate(&format!("i like {thing} and my name is "), 16);
+            if out.split_whitespace().next() == Some(name) { hello += 1; }
+            let out = m.generate(&format!("{thing} is what i like and my name is "), 16);
+            if out.split_whitespace().next() == Some(name) { paraphrase += 1; }
+            let out = m.generate(&format!("the person who likes {thing} is called "), 16);
+            if out.split_whitespace().next() == Some(name) { paraphrase += 1; }
+            let out = m.generate(&format!("i am {name} and i like "), 16);
+            if out.split_whitespace().next() == Some(thing) { reverse += 1; }
+        }
+        assert!(hello >= 15, "hello {hello}/20");
+        assert!(paraphrase >= 30, "paraphrase {paraphrase}/40");
+        assert!(reverse >= 15, "reverse {reverse}/20");
+    }
+
+    #[test]
+    fn hybrid_surprise_falls_with_repetition() {
+        let mut m = HybridModel::new();
+        let text = "the universe is learning to know itself. ";
+        let first = m.learn("test", text);
+        let mut last = first.clone();
+        for _ in 0..14 {
+            last = m.learn("test", text);
+        }
+        assert!(last.mean_surprise_bits < first.mean_surprise_bits);
+    }
+}

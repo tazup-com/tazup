@@ -1,6 +1,6 @@
 //! Hello-world test (see hello-world/SPEC.md): teach 20 invented
 //! name+thing facts once, quiz cued completions. Bar: >=15/20.
-use tazup_core::{ContextualCharModel, Model};
+use tazup_core::{HybridModel, Model};
 
 fn main() {
     let facts = [
@@ -10,7 +10,7 @@ fn main() {
         ("pim","hiking"),("sela","dolphins"),("gort","coconuts"),("ina","sunsets"),
         ("vax","fishing"),("holm","gardens"),("tika","dancing"),("ru","canoes"),
     ];
-    let mut m = ContextualCharModel::default();
+    let mut m = HybridModel::default();
     m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
         tazup is a movement to raise an ai on devices people provision, \
         for the benefit of all life. talk to me and watch me learn. ");

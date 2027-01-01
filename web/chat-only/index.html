@@ -24,6 +24,7 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 </form>
 <p class="note" id="learn-status"></p>
 <p class="note" id="status"></p>
+<p class="note" id="deploy-stamp">deploy __DEPLOY_NUM__ · __DEPLOY_TIME__</p>
 <script>
 const API="https://api.tazup.com";
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));

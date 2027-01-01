@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use tazup_core::{ContextualCharModel, LearningEvent, Model};
+use tazup_core::{HybridModel, LearningEvent, Model};
 use tazup_ledger::Ledger;
 
 /// Test-credit price of one chat message: 0.001 credits.
@@ -41,7 +41,7 @@ struct Message {
 }
 
 struct State {
-    model: ContextualCharModel,
+    model: HybridModel,
     messages: Vec<Message>,
     events: Vec<LearningEvent>,
     ledger: Ledger,
@@ -53,7 +53,7 @@ struct State {
 impl State {
     fn new() -> Self {
         let mut s = State {
-            model: ContextualCharModel::default(),
+            model: HybridModel::default(),
             messages: Vec::new(),
             events: Vec::new(),
             ledger: Ledger::new(),
