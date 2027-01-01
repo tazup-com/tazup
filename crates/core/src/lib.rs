@@ -456,6 +456,25 @@ impl HybridModel {
         }
     }
 
+    /// Error-driven unlearning: a teacher correction weakens the
+    /// association between the question's cues and the wrong answer
+    /// word, so re-reading the source can flip the answer. This is
+    /// the human student loop: told wrong -> weaken -> re-read.
+    pub fn weaken(&mut self, cues: &[&str], word: &str, factor: f64) {
+        for cue in cues {
+            if let Some(outs) = self.assoc.get_mut(*cue) {
+                if let Some(v) = outs.get_mut(word) { *v *= factor; }
+            }
+            if let Some(outs) = self.assoc.get_mut(word) {
+                if let Some(v) = outs.get_mut(*cue) { *v *= factor; }
+            }
+            if let Some(outs) = self.assoc_dir.get_mut(*cue) {
+                if let Some(v) = outs.get_mut(word) { *v *= factor; }
+            }
+        }
+        self.cue_version += 1;
+    }
+
     pub fn knows_word(&self, w: &str) -> bool {
         self.content_vocab.contains(w)
     }

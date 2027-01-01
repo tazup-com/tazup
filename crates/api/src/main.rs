@@ -466,6 +466,19 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             if reply.is_empty() {
                 reply = st.model.generate("hello. i am ", 140);
             }
+            // Correction loop: told it's wrong -> weaken the wrong
+            // answer's cue associations, then learn the correction
+            // (re-reading). Human student loop, founder direction.
+            if text.to_lowercase().contains("wrong") {
+                let prev = st.messages.last().map(|m| (m.text.clone(), m.reply.clone()));
+                if let Some((prev_text, prev_reply)) = prev {
+                    let wrong_word = prev_reply.split_whitespace().next().unwrap_or("").to_string();
+                    let cues: Vec<&str> = prev_text.split_whitespace().collect();
+                    if !wrong_word.is_empty() {
+                        st.model.weaken(&cues, &wrong_word, 0.2);
+                    }
+                }
+            }
             let event = st.model.learn("chat", &format!("{seed} "));
             st.events.push(event.clone());
             let seq = st.messages.len() as u64 + 1;
