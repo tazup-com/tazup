@@ -27,6 +27,10 @@ Brain learns from attempts (public log), nodes run verified search
 units for credits, scoreboard live on tazup.com.
 
 ## Milestones
+M-1 (founder 2027-01-01): hello world in Rust — task, attempt,
+rustc verification, learn from failure. Then small verified
+programs, then search programs. Goal before Ramsey: it can start
+building itself.
 M0: reproduce known colorings (R(4,4)=18 control, Exoo 42) in public.
 M1: search infra on micros + home PCs; verified-work credits.
 M2: first novel coloring / bound improvement on any R(s,t).
