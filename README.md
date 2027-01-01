@@ -58,18 +58,20 @@ unnamed — because its name is its own to choose.
 
 ## Incubator prototype v0 — what exists today
 
-Honest status: a working skeleton of the loop, not the being. The model is a
-tiny placeholder (a sparse contextual character predictor that genuinely
-learns online — surprise visibly falls with repetition) behind a pluggable
-`Model` trait, so the real lineage can replace it without touching the shell.
-State is in-memory; credits are test credits; the agent harvests no compute.
+Honest status: a working skeleton of the loop, not the being. The live
+model is the hybrid brain — an overlapping-context character predictive
+model plus a word-binding layer — behind a pluggable `Model` trait; it
+learns online from the public chat and from links people teach it, and
+can retrieve taught facts ("what is my name" works). Chats and
+link-teaches are logged to disk and replayed on restart; credits are
+test credits; the agent harvests no compute yet.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Model core | `crates/core` | `Model` trait (predict/learn/public learning events) + placeholder model |
+| Model core | `crates/core` | `Model` trait (predict/learn/public learning events) + hybrid brain (overlapping char predictive + word binding) |
 | Credits ledger | `crates/ledger` | Double-entry from transaction one; founder credits 1 per $1 tracked |
 | Node agent | `crates/agent` | Consent + provision limits + heartbeat + leave-anytime CLI |
-| API | `crates/api` | Public chat, learning-event feed, status, ledger summary |
+| API | `crates/api` | Public chat, learn-from-link, per-IP rate limits, learning-event feed, status incl. nodes, ledger summary |
 | Website | `web/` | TypeScript, static-first; builds to plain static files |
 
 The Rust workspace uses the standard library only — zero external crates.
@@ -100,11 +102,13 @@ cd web && npm install && npm run build   # static site in web/dist/
 
 ### Known limitations / next
 
-- In-memory state only — Postgres persistence is next, before real users.
-- No auth yet: chat is open; invite-only + anti-poisoning trust weights
-  come before any public deployment.
-- The placeholder model babbles. The real model lineage is an open
-  research decision, deliberately not prejudged by this shell.
+- Public chat is live at tazup.com with no auth. Chats and
+  link-teaches are logged to disk (timestamp, IP, author, text,
+  reply) and replayed on restart — that log is the persistence.
+  Per-IP rate limits are live; trust-weighted learning is not yet.
+- The hybrid brain retrieves taught facts and answers simple
+  who-questions, but dominant associations can still hijack other
+  questions. Generation quality is the open research problem.
 - Test credits only. No cash-out, no token, no real value — see the
   incubation plan for what is explicitly not in v0.
 
