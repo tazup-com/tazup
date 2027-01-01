@@ -263,17 +263,13 @@ const HIDDEN: usize = 2048;
 const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
 
-const STOPWORDS: &[&str] = &[
-    "hello","my","is","i","am","and","like","likes","nice","to","meet","you","the",
-    "person","who","called","what","are","one","a","an","of","in","on","it","that","this",
-    "was","for","with","as","by","at","from","or","be","were","had","has","have","not",
-    "but","all","she","he","they","we","her","his","their","there","when","which","do",
-    "does","did","so","if","then","than","into","out","up","down","over","under","again",
-    "once","very","can","will","just","should","now",
-];
-
+/// Every word binds. No hardcoded vocabulary: function-word-ness is
+/// learned from distribution (IDF cue weighting + candidate
+/// genericness penalty), per user principle 2026-12-31 — behavior
+/// emerges from learning/interaction, not hand-coded word lists.
+/// (len>=2 is orthographic: single letters carry no word identity.)
 fn is_content(w: &str) -> bool {
-    w.len() >= 2 && !STOPWORDS.contains(&w)
+    w.len() >= 2
 }
 
 /// .NET seeded Random (Knuth subtractive), so code-unit picks match
@@ -416,6 +412,8 @@ pub struct HybridModel {
     step_count: u64,
     assoc: HashMap<String, HashMap<String, f64>>,
     content_vocab: std::collections::HashSet<String>,
+    word_counts: HashMap<String, u64>,
+    total_words: u64,
     recent: Vec<(String, i64)>,
     partial: String,
     token_pos: i64,
@@ -442,6 +440,8 @@ impl HybridModel {
             step_count: 0,
             assoc: HashMap::new(),
             content_vocab: std::collections::HashSet::new(),
+            word_counts: HashMap::new(),
+            total_words: 0,
             recent: Vec::new(),
             partial: String::new(),
             token_pos: 0,
@@ -526,6 +526,8 @@ impl HybridModel {
         let w = std::mem::take(&mut self.partial);
         if is_content(&w) {
             if learn {
+                *self.word_counts.entry(w.clone()).or_insert(0) += 1;
+                self.total_words += 1;
                 self.content_vocab.insert(w.clone());
                 // last occurrence per distinct recent word
                 let mut seen = std::collections::HashSet::new();
@@ -578,35 +580,52 @@ impl HybridModel {
             let stale = cache.as_ref().map(|(v, _)| *v != self.cue_version).unwrap_or(true);
             if stale {
                 let mut raw_assoc: HashMap<&str, (f64, usize)> = HashMap::new();
+                // Attend to the 3 most informative cues (learned IDF):
+                // sparse attention, emergent — generic prompt words
+                // are ignored because they are frequent, not because
+                // a list says so.
+                let mut cues: Vec<&String> = Vec::new();
                 let mut seen = std::collections::HashSet::new();
                 for (cue, pos) in self.recent.iter().rev() {
                     if !seen.insert(cue.as_str()) { continue; }
                     if self.token_pos - pos > 12 { continue; }
+                    if self.assoc.contains_key(cue) { cues.push(cue); }
+                }
+                cues.sort_by(|a, b| {
+                    let ca = *self.word_counts.get(*a).unwrap_or(&0);
+                    let cb = *self.word_counts.get(*b).unwrap_or(&0);
+                    ca.cmp(&cb)
+                });
+                cues.truncate(4);
+                let rarest = cues.first().map(|c| c.as_str());
+                for cue in cues {
                     if let Some(outs) = self.assoc.get(cue) {
                         // IDF cue weighting: a cue bound to everything
                         // ("name", taught with every fact) says little;
                         // a rare cue ("bananas") says a lot. Without
                         // this, "name" as a content word (needed for
                         // "what is my name") drowns the thing cue.
-                        let idf = (1.0 + self.content_vocab.len() as f64
-                            / (1.0 + outs.len() as f64)).ln();
+                        // PMI-style association: co-occurrence beyond
+                        // what each word's own frequency predicts.
+                        // Generic words co-occur with everything at
+                        // base rate -> PMI near 0, emergently.
+                        let cue_count = *self.word_counts.get(cue).unwrap_or(&0) as f64;
                         for (cand, strength) in outs {
+                            let cand_count = *self.word_counts.get(cand).unwrap_or(&0) as f64;
+                            let pmi = (1.0 + strength * self.total_words as f64
+                                / ((cue_count + 1.0) * (cand_count + 1.0))).ln();
                             let e = raw_assoc.entry(cand.as_str()).or_insert((0.0, 0));
-                            e.0 += 6.0 * strength * idf;
-                            e.1 += 1;
+                            let idf = ((self.total_words as f64 + 1.0) / (cue_count + 1.0)).ln() + 1.0;
+                            e.0 += pmi * idf / 4.0;
+                            if Some(cue.as_str()) == rarest { e.1 += 1; }
                         }
                     }
                 }
                 let mut list: Vec<Vec<(String, f64)>> = vec![Vec::new(); VOCAB];
-                // Cue conjunction: if any candidate is supported by
-                // 2+ cues (thing AND name), keep only those — a
-                // generic cue alone must not flood the candidate set.
-                let max_support = raw_assoc.values().map(|v| v.1).max().unwrap_or(0);
-                for (w, (v, support)) in raw_assoc.into_iter()
-                    .filter(|(w, (v, support))| *v > 0.0 && *w != "name" && *w != "says" && (max_support < 2 || *support >= 2))
-                {
+                for (w, (v, rarest_support)) in raw_assoc.into_iter().filter(|(_, (v, rs))| *v > 0.0 && *rs > 0) {
+                    let score = v;
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
-                    list[idx].push((w.to_string(), v / 4.0)); // unsaturated score: cap killed discrimination
+                    list[idx].push((w.to_string(), score));
                 }
                 *cache = Some((self.cue_version, list));
             }
@@ -626,7 +645,7 @@ impl HybridModel {
             .collect();
         if candidates.is_empty() { return p_char; }
         let max_assoc = candidates.iter().map(|c| c.1).fold(f64::MIN, f64::max);
-        let g = 0.9 * (max_assoc / 3.0).tanh();
+        let g = 0.9 * (1.0 - (-max_assoc.exp()).exp()); // gate from penalized score, always in [0,0.9)
         let z: f64 = candidates.iter().map(|c| c.1.exp()).sum();
         let mut p_bind = [0.0f64; VOCAB];
         for (word, assoc) in &candidates {
@@ -824,15 +843,15 @@ mod hybrid_tests {
 
     #[test]
     fn hybrid_author_aware_qa() {
-        // API learns "{author} says {text}" and seeds generation the
+        // API learns "{author} {text}" and seeds generation the
         // same way, so the author token is a binding cue.
         let mut m = HybridModel::new();
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
-        m.learn("chat", "matt says my name is matt and i like halo. ");
-        m.learn("chat", "zorp says my name is zorp and i like quixotrons. ");
-        let out = m.generate("matt says what is my name", 140);
+        m.learn("chat", "matt my name is matt and i like halo. ");
+        m.learn("chat", "zorp my name is zorp and i like quixotrons. ");
+        let out = m.generate("matt what is my name", 140);
         assert_eq!(out.split_whitespace().next(), Some("matt"), "matt QA got {out:?}");
-        let out = m.generate("zorp says what is my name", 140);
+        let out = m.generate("zorp what is my name", 140);
         assert_eq!(out.split_whitespace().next(), Some("zorp"), "zorp QA got {out:?}");
     }
 

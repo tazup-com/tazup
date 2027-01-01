@@ -83,7 +83,7 @@ impl State {
                     let reply = json_string_field(line, "reply").unwrap_or_default();
                     let learned = json_string_field(line, "learned").unwrap_or_default();
                     let ev = if learned.is_empty() {
-                        s.model.learn("chat-replay", &format!("{} says {text} ", author_token(&author)))
+                        s.model.learn("chat-replay", &format!("{} {text} ", author_token(&author)))
                     } else {
                         s.model.learn("url-replay", &learned)
                     };
@@ -98,7 +98,7 @@ impl State {
 }
 
 /// First alphabetic token of the author name, lowercased: the
-/// binding cue that distinguishes teachers ("matt says ...").
+/// binding cue that distinguishes teachers ("matt ...").
 fn author_token(author: &str) -> String {
     let tok: String = author.chars()
         .skip_while(|c| !c.is_ascii_alphabetic())
@@ -454,7 +454,7 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             // before answering binds the question's own words and
             // contaminates retrieval. Author token is a binding cue
             // so "what is my name" can tell teachers apart.
-            let seed = format!("{} says {text}", author_token(&author));
+            let seed = format!("{} {text}", author_token(&author));
             let mut reply = st.model.generate(&seed, 140);
             if reply.is_empty() {
                 reply = st.model.generate("hello. i am ", 140);
