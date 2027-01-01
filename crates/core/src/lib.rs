@@ -623,7 +623,8 @@ impl HybridModel {
                 }
                 let mut list: Vec<Vec<(String, f64)>> = vec![Vec::new(); VOCAB];
                 for (w, (v, rarest_support)) in raw_assoc.into_iter().filter(|(_, (v, rs))| *v > 0.0 && *rs > 0) {
-                    let score = v;
+                    let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
+                    let score = v - 0.25 * (1.0 + freq).ln();
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
                     list[idx].push((w.to_string(), score));
                 }
