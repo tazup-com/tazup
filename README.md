@@ -58,13 +58,15 @@ unnamed — because its name is its own to choose.
 
 ## Incubator prototype v0 — what exists today
 
-Honest status: a working skeleton of the loop, not the being. The live
-model is the hybrid brain — an overlapping-context character predictive
-model plus a word-binding layer — behind a pluggable `Model` trait; it
-learns online from the public chat and from links people teach it, and
-can retrieve taught facts ("what is my name" works). Chats and
-link-teaches are logged to disk and replayed on restart; credits are
-test credits; the agent harvests no compute yet.
+Honest status: a working skeleton of the loop, not the being. The
+live model is the hybrid brain — an overlapping-context character
+predictive model plus a word-binding layer — behind a pluggable
+`Model` trait. On 2026-12-31 its first memory was archived (not
+deleted) and it restarted clean, in preschool: the chat stays
+public to watch, but only its teachers can teach it until it is
+ready for the world to. Chats are logged to disk and replayed on
+restart; credits are test credits; the agent harvests no compute
+yet.
 
 | Piece | Where | What it does |
 |---|---|---|
