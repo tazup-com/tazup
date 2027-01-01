@@ -52,7 +52,7 @@ document.getElementById("learn-form").addEventListener("submit",async ev=>{
  try{
   const r=await fetch(API+"/learn-url",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({author,url})});
   const d=await r.json();
-  st.textContent=r.ok?("Learned from "+d.chars_learned.toLocaleString()+" characters."+" Now chat with it below."):("Could not learn from that link: "+(d.error||r.status));
+  st.textContent=r.ok?("Learned from "+d.chars_learned.toLocaleString()+" characters."+(d.truncated?(" Page had "+d.total_chars.toLocaleString()+" characters — hit the "+d.limit.toLocaleString()+" limit, did not read past it."):"")+" Now chat with it below."):("Could not learn from that link: "+(d.error||r.status));
   if(r.ok)u.value="";
  }catch(e){st.textContent="Could not reach the API.";}
  btn.disabled=false;refresh();

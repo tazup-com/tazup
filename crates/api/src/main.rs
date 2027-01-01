@@ -289,15 +289,20 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
     if text.chars().count() < 50 {
         return (400, "{\"error\":\"could not extract readable text from that page\"}".into());
     }
+    let total_chars = text.chars().count();
+    let truncated = total_chars > MAX_LEARN_CHARS;
     text = text.chars().take(MAX_LEARN_CHARS).collect();
     let chars = text.chars().count();
 
     let mut st = state.lock().unwrap();
     let event = st.model.learn(&format!("url:{url}"), &format!("{text} "));
     st.events.push(event.clone());
+    let limit_note = if truncated {
+        format!(" note: the page had {total_chars} characters of text, so i only read the first {MAX_LEARN_CHARS} (my current limit) and did not read past that.")
+    } else { String::new() };
     let reply = format!(
-        "i read {} and learned from {} characters. ask me about it. {}",
-        url, chars, st.model.generate("i learned ", 100)
+        "i read {} and learned from {} characters.{} ask me about it. {}",
+        url, chars, limit_note, st.model.generate("i learned ", 100)
     );
     let msg_text = format!("📖 learn from {url}");
     let seq = st.messages.len() as u64 + 1;
@@ -315,8 +320,8 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
         eprintln!("[learn-url] ts={ts} ip={client_ip} author={author} url={url} chars={chars}");
     }
     (200, format!(
-        "{{\"seq\":{},\"url\":\"{}\",\"chars_learned\":{},\"reply\":\"{}\",\"event\":{}}}",
-        seq, json_escape(&url), chars, json_escape(&reply), event_json(&event)
+        "{{\"seq\":{},\"url\":\"{}\",\"chars_learned\":{},\"total_chars\":{},\"truncated\":{},\"limit\":{},\"reply\":\"{}\",\"event\":{}}}",
+        seq, json_escape(&url), chars, total_chars, truncated, MAX_LEARN_CHARS, json_escape(&reply), event_json(&event)
     ))
 }
 
