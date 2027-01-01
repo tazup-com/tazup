@@ -547,6 +547,10 @@ impl HybridModel {
             self.cue_version += 1;
         }
         self.token_pos += 1;
+        // Cues only matter within 12 tokens; keep recent bounded even
+        // in punctuation-free text.
+        let cutoff = self.token_pos - 13;
+        self.recent.retain(|(_, pos)| *pos > cutoff);
     }
 
     fn absorb_char(&mut self, raw: char, learn: bool) {

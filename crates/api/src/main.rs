@@ -443,8 +443,9 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             // Learn first (publicly), then reply from the updated model.
             let event = st.model.learn("chat", &format!("{text} "));
             st.events.push(event.clone());
-            let seed: String = text.chars().rev().take(16).collect::<String>()
-                .chars().rev().collect();
+            // Full prompt as seed: binding cues live in the whole
+            // sentence ("i like bananas and my name is" -> name).
+            let seed: String = text.clone();
             let mut reply = st.model.generate(&seed, 140);
             if reply.is_empty() {
                 reply = st.model.generate("hello. i am ", 140);
