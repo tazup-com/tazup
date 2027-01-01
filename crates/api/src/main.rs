@@ -83,7 +83,7 @@ impl State {
                     let reply = json_string_field(line, "reply").unwrap_or_default();
                     let learned = json_string_field(line, "learned").unwrap_or_default();
                     let ev = if learned.is_empty() {
-                        s.model.learn("chat-replay", &format!("{text} "))
+                        s.model.learn("chat-replay", &format!("{} says {text} ", author_token(&author)))
                     } else {
                         s.model.learn("url-replay", &learned)
                     };
@@ -95,6 +95,16 @@ impl State {
         }
         s
     }
+}
+
+/// First alphabetic token of the author name, lowercased: the
+/// binding cue that distinguishes teachers ("matt says ...").
+fn author_token(author: &str) -> String {
+    let tok: String = author.chars()
+        .skip_while(|c| !c.is_ascii_alphabetic())
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect::<String>().to_lowercase();
+    if tok.is_empty() { "anonymous".into() } else { tok }
 }
 
 // ---------- tiny JSON helpers (std-only; enough for v0 shapes) ----------
@@ -440,16 +450,17 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 Some(t) if !t.trim().is_empty() && t.chars().count() <= 2000 => t,
                 _ => return (400, "{\"error\":\"text required (1..=2000 chars)\"}".into()),
             };
-            // Learn first (publicly), then reply from the updated model.
-            let event = st.model.learn("chat", &format!("{text} "));
-            st.events.push(event.clone());
-            // Full prompt as seed: binding cues live in the whole
-            // sentence ("i like bananas and my name is" -> name).
-            let seed: String = text.clone();
+            // Reply first, then learn (publicly): learning the quiz
+            // before answering binds the question's own words and
+            // contaminates retrieval. Author token is a binding cue
+            // so "what is my name" can tell teachers apart.
+            let seed = format!("{} says {text}", author_token(&author));
             let mut reply = st.model.generate(&seed, 140);
             if reply.is_empty() {
                 reply = st.model.generate("hello. i am ", 140);
             }
+            let event = st.model.learn("chat", &format!("{seed} "));
+            st.events.push(event.clone());
             let seq = st.messages.len() as u64 + 1;
             st.messages.push(Message {
                 seq,

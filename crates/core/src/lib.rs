@@ -537,7 +537,7 @@ impl HybridModel {
                 }
                 for (other, pos) in others {
                     let d = self.token_pos - pos;
-                    if d <= 0 || d > 12 || other == w { continue; }
+                    if d <= 0 || d > 12 { continue; } // self-binding allowed: author cue supports own name
                     let add = 0.85f64.powi(d as i32);
                     *self.assoc.entry(other.clone()).or_default().entry(w.clone()).or_insert(0.0) += add;
                     *self.assoc.entry(w.clone()).or_default().entry(other).or_insert(0.0) += add;
@@ -606,7 +606,7 @@ impl HybridModel {
                     .filter(|(w, (v, support))| *v > 0.0 && *w != "name" && (max_support < 2 || *support >= 2))
                 {
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
-                    list[idx].push((w.to_string(), 3.0 * (v / 3.0).tanh()));
+                    list[idx].push((w.to_string(), v / 4.0)); // unsaturated score: cap killed discrimination
                 }
                 *cache = Some((self.cue_version, list));
             }
@@ -692,6 +692,11 @@ impl Model for HybridModel {
         for c in seed.chars() {
             m.absorb_char(c, false);
         }
+        // A prompt ending mid-word ("what is my name") must complete
+        // that word so it becomes a binding cue, not a prefix filter.
+        if !seed.ends_with([' ', '.']) {
+            m.absorb_char(' ', false);
+        }
         let mut out = String::new();
         for _ in 0..max_chars {
             let dist = m.distribution();
@@ -719,6 +724,10 @@ impl Model for HybridModel {
                 }
                 if n >= 6 && words[n - 3..] == words[n - 6..n - 3] {
                     out = words[..n - 3].join(" ");
+                    break;
+                }
+                if n >= 4 && words[n - 2..] == words[n - 4..n - 2] {
+                    out = words[..n - 2].join(" ");
                     break;
                 }
             }
@@ -811,6 +820,20 @@ mod hybrid_tests {
         assert!(words.windows(2).all(|w| w[0] != w[1]), "loop in {out:?}");
         let out2 = m.generate("i like halo and my name is ", 140);
         assert_eq!(out2.split_whitespace().next(), Some("matt"), "got {out2:?}");
+    }
+
+    #[test]
+    fn hybrid_author_aware_qa() {
+        // API learns "{author} says {text}" and seeds generation the
+        // same way, so the author token is a binding cue.
+        let mut m = HybridModel::new();
+        m.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
+        m.learn("chat", "matt says my name is matt and i like halo. ");
+        m.learn("chat", "zorp says my name is zorp and i like quixotrons. ");
+        let out = m.generate("matt says what is my name", 140);
+        assert_eq!(out.split_whitespace().next(), Some("matt"), "matt QA got {out:?}");
+        let out = m.generate("zorp says what is my name", 140);
+        assert_eq!(out.split_whitespace().next(), Some("zorp"), "zorp QA got {out:?}");
     }
 
     #[test]
