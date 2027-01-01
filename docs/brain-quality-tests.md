@@ -26,3 +26,16 @@ Tests (each scored exact-match on first content word unless noted):
 12. No-hardcoding audit: grep core for word lists/cue literals = clean.
 
 Satisfied = all 12 pass same run. Report per-test scores every deploy.
+
+## Set 2 — reading, correction, retention (founder, 2026-12-31)
+Teach like a human student: read -> quiz -> corrected -> re-read -> re-quiz.
+- W1 Wikipedia baseline (measure, no bar first run): teach 1 article,
+  10 answerable + 5 unanswerable questions; score correct/wrong/abstain.
+  Hallucination = confident wrong on unanswerable.
+- W2 Correction: on wrong answer, tell it it's wrong + re-teach source
+  passage; re-ask same question. Bar: flips to correct >=8/10.
+- W3 Retention: after intervening teaching (other facts/articles,
+  simulated next day), re-ask. Bar: retains >=8/10 corrected answers,
+  no catastrophic forgetting of Set-1 facts (hello still >=18/20).
+- W4 Spaced repetition: teach once vs teach-quiz-correct cycle;
+  retention delta reported.
