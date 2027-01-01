@@ -264,6 +264,7 @@ const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
 const DIR_W: f64 = 1.0;
 const RECENCY_W: f64 = 1.0;
+const RECENT_BONUS: f64 = 0.0; // swept 0.5/1/2: no preschool gain, kept off
 
 /// Every word binds. No hardcoded vocabulary: function-word-ness is
 /// learned from distribution (IDF cue weighting + candidate
@@ -416,6 +417,7 @@ pub struct HybridModel {
     assoc_dir: HashMap<String, HashMap<String, f64>>,
     content_vocab: std::collections::HashSet<String>,
     word_counts: HashMap<String, u64>,
+    word_last_seen: HashMap<String, i64>,
     total_words: u64,
     recent: Vec<(String, i64)>,
     partial: String,
@@ -445,6 +447,7 @@ impl HybridModel {
             assoc_dir: HashMap::new(),
             content_vocab: std::collections::HashSet::new(),
             word_counts: HashMap::new(),
+            word_last_seen: HashMap::new(),
             total_words: 0,
             recent: Vec::new(),
             partial: String::new(),
@@ -554,6 +557,7 @@ impl HybridModel {
         if is_content(&w) {
             if learn {
                 *self.word_counts.entry(w.clone()).or_insert(0) += 1;
+                self.word_last_seen.insert(w.clone(), self.token_pos);
                 self.total_words += 1;
                 self.content_vocab.insert(w.clone());
                 // last occurrence per distinct recent word
@@ -668,7 +672,12 @@ impl HybridModel {
                     let echo = if self.recent.iter().any(|(rw, pos)| rw == w && *pos > 0) {
                         3.0
                     } else { 0.0 };
-                    let score = v - 0.5 * (1.0 + freq).ln() - echo;
+                    // Recency bonus: recently taught words win over
+                    // stale dirty-history associations (preschool
+                    // lessons vs months of chatter).
+                    let age = (self.token_pos - *self.word_last_seen.get(w).unwrap_or(&0)).max(0) as f64;
+                    let recent_bonus = RECENT_BONUS * (-age / 2000.0).exp();
+                    let score = v - 0.5 * (1.0 + freq).ln() - echo + recent_bonus;
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
                     list[idx].push((w.to_string(), score));
                 }

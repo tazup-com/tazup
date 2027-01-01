@@ -286,6 +286,11 @@ const MAX_LEARN_CHARS: usize = 60_000;
 fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (u16, String) {
     let author: String = json_string_field(body, "author")
         .unwrap_or_else(|| "anonymous".into()).chars().take(40).collect();
+    let teachers = std::env::var("TAZUP_TEACHERS").unwrap_or_default();
+    if !teachers.is_empty()
+        && !teachers.split(',').any(|t| t.trim().eq_ignore_ascii_case(&author)) {
+        return (403, "{\"error\":\"learning is closed to outside teaching for now (preschool)\"}".into());
+    }
     let url = match json_string_field(body, "url") {
         Some(u) if u.len() <= 2000 => u.trim().to_string(),
         _ => return (400, "{\"error\":\"url required\"}".into()),
@@ -454,6 +459,9 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             // before answering binds the question's own words and
             // contaminates retrieval. Author token is a binding cue
             // so "what is my name" can tell teachers apart.
+            let teachers = std::env::var("TAZUP_TEACHERS").unwrap_or_default();
+            let is_teacher = teachers.is_empty()
+                || teachers.split(',').any(|t| t.trim().eq_ignore_ascii_case(&author));
             let seed = format!("{} {text}", author_token(&author));
             // Abstention: unknown author asking about themselves
             // gets honesty, not a confidently wrong taught name.
@@ -478,6 +486,15 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                         st.model.weaken(&cues, &wrong_word, 0.2);
                     }
                 }
+            }
+            if !is_teacher {
+                // Learning closed to outside teaching until ready
+                // (founder decision 2026-12-31): reply only, no learn,
+                // no log entry to replay.
+                return (200, format!(
+                    "{{\"seq\":0,\"reply\":\"{}\",\"learning_closed\":true}}",
+                    json_escape(&format!("{reply} (learning is closed to outside teaching for now; i am in preschool.)"))
+                ));
             }
             let event = st.model.learn("chat", &format!("{seed} "));
             st.events.push(event.clone());
