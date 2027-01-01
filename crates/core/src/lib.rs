@@ -418,6 +418,7 @@ pub struct HybridModel {
     content_vocab: std::collections::HashSet<String>,
     word_counts: HashMap<String, u64>,
     word_last_seen: HashMap<String, i64>,
+    binding_weight: f64,
     total_words: u64,
     recent: Vec<(String, i64)>,
     partial: String,
@@ -448,6 +449,7 @@ impl HybridModel {
             content_vocab: std::collections::HashSet::new(),
             word_counts: HashMap::new(),
             word_last_seen: HashMap::new(),
+            binding_weight: 1.0,
             total_words: 0,
             recent: Vec::new(),
             partial: String::new(),
@@ -476,6 +478,33 @@ impl HybridModel {
             }
         }
         self.cue_version += 1;
+    }
+
+    /// Learn text without word binding: quiz questions must not
+    /// teach content associations (question words polluting cues
+    /// caused preschool regression). Char layer still learns.
+    pub fn learn_without_binding(&mut self, source: &str, text: &str) -> LearningEvent {
+        // Quiz text binds at low weight: question words must exist
+        // as cues, but must not outvote teaching statements.
+        self.binding_weight = 0.0; // counts/vocab still learn; associations do not
+        let ev = self.learn(source, text);
+        self.binding_weight = 1.0;
+        ev
+    }
+
+    pub fn debug_candidates(&self, seed: &str) -> Vec<(String, f64)> {
+        let mut m = self.clone();
+        m.begin_context();
+        for c in seed.chars() { m.absorb_char(c, false); }
+        m.complete_word(false);
+        let _ = m.distribution();
+        let cache = m.candidate_cache.borrow();
+        let mut all: Vec<(String, f64)> = cache.as_ref().map(|(_, list)| {
+            list.iter().flatten().cloned().collect()
+        }).unwrap_or_default();
+        all.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        all.truncate(12);
+        all
     }
 
     pub fn knows_word(&self, w: &str) -> bool {
@@ -571,7 +600,7 @@ impl HybridModel {
                 for (other, pos) in others {
                     let d = self.token_pos - pos;
                     if d <= 0 || d > 12 { continue; } // self-binding: author cue supports own name
-                    let add = 0.85f64.powi(d as i32);
+                    let add = 0.85f64.powi(d as i32) * self.binding_weight;
                     *self.assoc.entry(other.clone()).or_default().entry(w.clone()).or_insert(0.0) += add;
                     *self.assoc.entry(w.clone()).or_default().entry(other.clone()).or_insert(0.0) += add;
                     if d == 1 {
@@ -677,7 +706,7 @@ impl HybridModel {
                     // lessons vs months of chatter).
                     let age = (self.token_pos - *self.word_last_seen.get(w).unwrap_or(&0)).max(0) as f64;
                     let recent_bonus = RECENT_BONUS * (-age / 2000.0).exp();
-                    let score = v - 0.5 * (1.0 + freq).ln() - echo + recent_bonus;
+                    let score = v - 1.0 * (1.0 + freq).ln() - echo + recent_bonus;
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
                     list[idx].push((w.to_string(), score));
                 }
