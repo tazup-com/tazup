@@ -105,6 +105,29 @@ Cash-out of credits. Commodities/futures. Solar device hardware or spec. Social-
 4. Every dollar spent is in the ledger as founder credits, with invoices, inside the agreed cap.
 5. The loop survives nodes joining, leaving, and sleeping without human intervention.
 
+## Roadmap (draft, added December 31, 2026)
+
+Drafted after the chat-only page went live at tazup.com on December 31, 2026. Three tracks, in the order they unblock each other:
+
+### Track 1 — Publish and protect what's already alive (tonight → this week)
+- Tonight: founder review, founding push to GitHub (staged as separate check-ins so the history shows each deploy), then connect Azure GitHub deployment for the chat-only page.
+- Gate before any promotion: anti-poisoning. Today anyone who finds the site can teach it anything, permanently, at full strength. Before inviting attention: rate limits, author identity, and trust-weighted learning (whose words move the model, and how much).
+- Trademark intent-to-use filing before public launch (already decided; see name/trademark note above).
+
+### Track 2 — Give it a real brain (critical path)
+- Model lineage is still an open decision; the relation to PredictiveLlm is undecided. Brain experiments and that pick belong to the Brain Simulation thread — this plan names the dependency, it does not decide it.
+- Key experiment: the real-text diagnostic — can the predictive architecture learn from actual public text online, the way Tazup's public loop demands? The answer shapes what the agent network needs to compute.
+
+### Track 3 — Network and economics (January; founder home January 12)
+- The agent does verified work under enforced resource budgets. Known gap: SSD-write/network budgets, metering, and the owner-visible resource ledger (required before outside providers run it — see Resource budgets above).
+- Dogfood on the founder's own 5 PCs before outside providers. Credits become meaningful only once work is provable and budgets are honored.
+
+### Dates that force decisions
+- OCI $300 trial credits expire ~January 9–11, 2027, while the founder is still cruising: plan a deliberate use (e.g. seeding/teaching compute) before expiry, inside the $100/month paid-cloud cap, tracked as founder credits. Free-first still applies — spend the expiring credits only on something worth doing.
+- Founder home January 12, 2027: physical node fleet begins.
+
+Single next thing: tonight's review and the founding push. Most important open decision: brain lineage — but it does not block tonight.
+
 ## Setup to-do (later)
 
 - [ ] Cloud access (decided December 31, 2026): use the founder's existing personal Azure/OCI accounts for now (already set up; OCI $300 credits expire January 11, 2027). Revisit fresh Tazup cloud accounts later for cleaner founder-credit tracking and capture-resistance. Aliases: keep github@tazup.com for GitHub; add microsoft@tazup.com as the future Azure/Microsoft login alias and oci@tazup.com for Oracle — one alias per service, not renamed (aliases cannot be renamed, only added/removed).
