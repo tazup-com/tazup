@@ -328,9 +328,19 @@ impl DotNetRandom {
 }
 
 fn pick_unit(seed: i32, used: &mut std::collections::HashSet<usize>) -> usize {
+    // Memoized: distinct seeds are few thousand (char/trace/feedforward
+    // combinations), and DotNetRandom init is the hot cost otherwise.
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<i32, usize>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
     for attempt in 0..100i32 {
-        let mut rng = DotNetRandom::new(seed.wrapping_add(attempt.wrapping_mul(104729)));
-        let u = rng.next_below(HIDDEN as i32) as usize;
+        let s = seed.wrapping_add(attempt.wrapping_mul(104729));
+        let u = CACHE.with(|c| {
+            *c.borrow_mut().entry(s).or_insert_with(|| {
+                DotNetRandom::new(s).next_below(HIDDEN as i32) as usize
+            })
+        });
         if used.insert(u) { return u; }
     }
     panic!("could not place a distinct unit");
@@ -412,7 +422,7 @@ pub struct HybridModel {
     total_chars: u64,
     seq: u64,
     cue_version: u64,
-    candidate_cache: std::cell::RefCell<Option<(u64, Vec<(String, f64)>)>>,
+    candidate_cache: std::cell::RefCell<Option<(u64, Vec<Vec<(String, f64)>> )>>,
 }
 
 impl Default for HybridModel {
@@ -559,8 +569,8 @@ impl HybridModel {
     /// Hybrid next-char distribution at the current position.
     fn distribution(&self) -> [f64; VOCAB] {
         let p_char = self.prediction;
+        let mut cache = self.candidate_cache.borrow_mut();
         let cached = {
-            let mut cache = self.candidate_cache.borrow_mut();
             let stale = cache.as_ref().map(|(v, _)| *v != self.cue_version).unwrap_or(true);
             if stale {
                 let mut raw_assoc: HashMap<&str, f64> = HashMap::new();
@@ -574,17 +584,24 @@ impl HybridModel {
                         }
                     }
                 }
-                let list: Vec<(String, f64)> = raw_assoc
-                    .into_iter()
-                    .filter(|(_, v)| *v > 0.0)
-                    .map(|(w, v)| (w.to_string(), 3.0 * (v / 3.0).tanh()))
-                    .collect();
+                let mut list: Vec<Vec<(String, f64)>> = vec![Vec::new(); VOCAB];
+                for (w, v) in raw_assoc.into_iter().filter(|(_, v)| *v > 0.0) {
+                    let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
+                    list[idx].push((w.to_string(), 3.0 * (v / 3.0).tanh()));
+                }
                 *cache = Some((self.cue_version, list));
             }
-            cache.as_ref().unwrap().1.clone()
+            &cache.as_ref().unwrap().1
         };
-        let candidates: Vec<(&str, f64)> = cached
+        let groups: &[Vec<(String, f64)>] = if self.partial.is_empty() {
+            cached
+        } else {
+            let idx = self.partial.as_bytes()[0] as usize - 'a' as usize + 1;
+            &cached[idx..idx + 1]
+        };
+        let candidates: Vec<(&str, f64)> = groups
             .iter()
+            .flatten()
             .filter(|(w, _)| w.starts_with(&self.partial))
             .map(|(w, a)| (w.as_str(), *a))
             .collect();

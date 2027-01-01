@@ -12,7 +12,6 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 </style></head><body>
 <h1>Tazup</h1>
 <p class="note">Pre-alpha. Every message here is public, and every message teaches it.</p>
-<div id="messages">Loading…</div>
 <form id="chat-form">
 <input id="author" placeholder="your name" maxlength="40">
 <input id="text" placeholder="say something it can learn from…" maxlength="2000" required>
@@ -23,6 +22,7 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 <button type="submit" id="learn-btn">Teach it this link (public)</button>
 </form>
 <p class="note" id="learn-status"></p>
+<div id="messages">Loading…</div>
 <p class="note" id="status"></p>
 <p class="note" id="deploy-stamp">deploy __DEPLOY_NUM__ · __DEPLOY_TIME__</p>
 <script>
@@ -31,9 +31,12 @@ const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&q
 async function refresh(){
  try{
   const [m,s]=await Promise.all([fetch(API+"/messages").then(r=>r.json()),fetch(API+"/status").then(r=>r.json())]);
-  document.getElementById("messages").innerHTML=m.messages.map(x=>
-   `<div class="msg"><span class="author">${esc(x.author)}</span> ${esc(x.text)}<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div></div>`).join("")
-   ||"<p>No public conversations yet. Be the first teacher.</p>";
+  const render=x=>`<div class="msg"><span class="author">${esc(x.author)}</span> ${esc(x.text)}<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div></div>`;
+  const rev=[...m.messages].reverse();
+  document.getElementById("messages").innerHTML=rev.length?
+   rev.slice(0,10).map(render).join("")+
+   (rev.length>10?`<details><summary>Show ${rev.length-10} older messages</summary>${rev.slice(10).map(render).join("")}</details>`:"")
+   :"<p>No public conversations yet. Be the first teacher.</p>";
   document.getElementById("status").textContent=`characters learned: ${s.total_chars_learned.toLocaleString()} · contexts: ${s.contexts.toLocaleString()} · messages: ${s.messages} · nodes provisioned: ${s.nodes} · test credits issued: ${(s.total_issued_micro/1e6).toFixed(2)} · books balance: ${s.books_balance?'yes':'NO'}`;
  }catch(e){document.getElementById("messages").textContent="Waking up… (API not reachable yet)";}
 }
