@@ -1,0 +1,10 @@
+[package]
+name = "tazup-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tazup incubator prototype v0 — api"
+
+[dependencies]
+tazup-core = { path = "../core" }
+tazup-ledger = { path = "../ledger" }

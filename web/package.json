@@ -1,0 +1,1 @@
+{"description":"Tazup website: TypeScript, static-first. Builds to plain static files for Azure Static Web Apps (and one day, the Tazup network itself).","devDependencies":{"typescript":"^5.7.0"},"name":"tazup-web","private":true,"scripts":{"build":"tsc && node build.mjs","typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0"}

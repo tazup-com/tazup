@@ -1,0 +1,6 @@
+[package]
+name = "tazup-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tazup incubator prototype v0 — core"

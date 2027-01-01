@@ -1,0 +1,454 @@
+//! Tazup incubator API v0 (pre-alpha).
+//!
+//! Exposes the public loop: chat in public, watch it learn in public,
+//! see the credits move in public.
+//!
+//! - `GET  /status`           — model + network status
+//! - `GET  /messages`         — public chat history
+//! - `POST /chat`             — {author, text}: learn, reply, log event,
+//!                              charge test credits for usage
+//! - `GET  /events`           — public learning-event feed
+//! - `GET  /ledger`           — balances + recent transactions
+//! - `POST /nodes/heartbeat`  — register node, award test credits
+//!
+//! Std-only HTTP/1.1, thread per connection. State is in-memory v0.
+//! TODO before real users: Postgres persistence, invite-only auth,
+//! rate limiting / anti-poisoning trust weights, TLS via reverse proxy.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+use tazup_core::{ContextualCharModel, LearningEvent, Model};
+use tazup_ledger::Ledger;
+
+/// Test-credit price of one chat message: 0.001 credits.
+const CHAT_COST_MICRO: i64 = 1_000;
+/// Test-credit award per node heartbeat: 0.01 credits.
+const HEARTBEAT_AWARD_MICRO: i64 = 10_000;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+
+#[derive(Clone)]
+struct Message {
+    seq: u64,
+    author: String,
+    text: String,
+    reply: String,
+}
+
+struct State {
+    model: ContextualCharModel,
+    messages: Vec<Message>,
+    events: Vec<LearningEvent>,
+    ledger: Ledger,
+    nodes: HashMap<String, String>, // node_id -> last heartbeat JSON summary
+}
+
+impl State {
+    fn new() -> Self {
+        let mut s = State {
+            model: ContextualCharModel::default(),
+            messages: Vec::new(),
+            events: Vec::new(),
+            ledger: Ledger::new(),
+            nodes: HashMap::new(),
+        };
+        // Seed text so the first visitor meets something that can babble.
+        // The seed itself is a public learning event — no secret training.
+        let ev = s.model.learn(
+            "seed",
+            "hello. i am learning in public. every conversation teaches me. \
+             tazup is a movement to raise an ai on devices people provision, \
+             for the benefit of all life. talk to me and watch me learn. ",
+        );
+        s.events.push(ev);
+        s
+    }
+}
+
+// ---------- tiny JSON helpers (std-only; enough for v0 shapes) ----------
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Extract a string field from a flat JSON object. Handles the standard
+/// escapes. Not a general JSON parser — v0 request shapes are flat.
+fn json_string_field(body: &str, field: &str) -> Option<String> {
+    let key = format!("\"{field}\"");
+    let start = body.find(&key)? + key.len();
+    let rest = body[start..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    out.push(char::from_u32(code)?);
+                }
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn json_number_field(body: &str, field: &str) -> Option<i64> {
+    let key = format!("\"{field}\"");
+    let start = body.find(&key)? + key.len();
+    let rest = body[start..].trim_start().strip_prefix(':')?.trim_start();
+    let num: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    num.parse().ok()
+}
+
+fn event_json(e: &LearningEvent) -> String {
+    format!(
+        "{{\"seq\":{},\"source\":\"{}\",\"chars_learned\":{},\"mean_surprise_bits\":{:.4},\"total_chars_learned\":{},\"contexts\":{}}}",
+        e.seq,
+        json_escape(&e.source),
+        e.chars_learned,
+        e.mean_surprise_bits,
+        e.total_chars_learned,
+        e.contexts
+    )
+}
+
+
+// ---------- routing ----------
+
+fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, client_ip: &str) -> (u16, String) {
+    let mut st = state.lock().unwrap();
+    match (method, path) {
+        ("GET", "/status") => (
+            200,
+            format!(
+                "{{\"name\":\"tazup-incubator\",\"version\":\"0.1.0\",\"pre_alpha\":true,\
+                 \"total_chars_learned\":{},\"contexts\":{},\"messages\":{},\"events\":{},\
+                 \"nodes\":{},\"total_issued_micro\":{},\"books_balance\":{}}}",
+                st.model.total_chars_learned(),
+                st.model.contexts(),
+                st.messages.len(),
+                st.events.len(),
+                st.nodes.len(),
+                st.ledger.total_issued_micro(),
+                st.ledger.books_balance()
+            ),
+        ),
+        ("GET", "/messages") => {
+            let items: Vec<String> = st
+                .messages
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{{\"seq\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\"}}",
+                        m.seq,
+                        json_escape(&m.author),
+                        json_escape(&m.text),
+                        json_escape(&m.reply)
+                    )
+                })
+                .collect();
+            (200, format!("{{\"messages\":[{}]}}", items.join(",")))
+        }
+        ("GET", "/events") => {
+            let items: Vec<String> = st.events.iter().map(event_json).collect();
+            (200, format!("{{\"events\":[{}]}}", items.join(",")))
+        }
+        ("GET", "/ledger") => {
+            let balances: Vec<String> = st
+                .ledger
+                .balances()
+                .iter()
+                .map(|(a, b)| format!("{{\"account\":\"{}\",\"balance_micro\":{}}}", json_escape(a), b))
+                .collect();
+            let txs: Vec<String> = st
+                .ledger
+                .transactions()
+                .iter()
+                .rev()
+                .take(50)
+                .map(|t| {
+                    let entries: Vec<String> = t
+                        .entries
+                        .iter()
+                        .map(|e| {
+                            format!(
+                                "{{\"account\":\"{}\",\"amount_micro\":{}}}",
+                                json_escape(&e.account),
+                                e.amount_micro
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"id\":{},\"memo\":\"{}\",\"entries\":[{}]}}",
+                        t.id,
+                        json_escape(&t.memo),
+                        entries.join(",")
+                    )
+                })
+                .collect();
+            (
+                200,
+                format!(
+                    "{{\"balances\":[{}],\"transactions\":[{}],\"books_balance\":{}}}",
+                    balances.join(","),
+                    txs.join(","),
+                    st.ledger.books_balance()
+                ),
+            )
+        }
+        ("POST", "/chat") => {
+            let author = json_string_field(body, "author").unwrap_or_else(|| "anonymous".into());
+            let text = match json_string_field(body, "text") {
+                Some(t) if !t.trim().is_empty() && t.chars().count() <= 2000 => t,
+                _ => return (400, "{\"error\":\"text required (1..=2000 chars)\"}".into()),
+            };
+            // Learn first (publicly), then reply from the updated model.
+            let event = st.model.learn("chat", &format!("{text} "));
+            st.events.push(event.clone());
+            let seed: String = text.chars().rev().take(16).collect::<String>()
+                .chars().rev().collect();
+            let mut reply = st.model.generate(&seed, 140);
+            if reply.is_empty() {
+                reply = st.model.generate("hello. i am ", 140);
+            }
+            let seq = st.messages.len() as u64 + 1;
+            st.messages.push(Message {
+                seq,
+                author: author.clone(),
+                text: text.clone(),
+                reply: reply.clone(),
+            });
+            let account = format!("user:{author}");
+            let tx = st
+                .ledger
+                .charge_usage(&account, CHAT_COST_MICRO, "chat usage (test credits)")
+                .unwrap_or(0);
+            (
+                200,
+                format!(
+                    "{{\"seq\":{},\"reply\":\"{}\",\"event\":{},\"ledger_tx\":{},\"balance_micro\":{}}}",
+                    seq,
+                    json_escape(&reply),
+                    event_json(&event),
+                    tx,
+                    st.ledger.balance(&account)
+                ),
+            )
+        }
+        ("POST", "/nodes/heartbeat") => {
+            let node_id = match json_string_field(body, "node_id") {
+                Some(n) if !n.is_empty() && n.len() <= 64 => n,
+                _ => return (400, "{\"error\":\"node_id required\"}".into()),
+            };
+            let cpu = json_number_field(body, "cpu_percent").unwrap_or(0);
+            let ram = json_number_field(body, "ram_mb").unwrap_or(0);
+            if !(1..=100).contains(&cpu) || ram < 64 {
+                return (400, "{\"error\":\"provision limits out of range\"}".into());
+            }
+            st.nodes.insert(
+                node_id.clone(),
+                format!("cpu {cpu}% ram {ram} MB"),
+            );
+            let account = format!("node:{node_id}");
+            let tx = st
+                .ledger
+                .award_test_credits(&account, HEARTBEAT_AWARD_MICRO, "node heartbeat (test credits)")
+                .unwrap_or(0);
+            (
+                200,
+                format!(
+                    "{{\"node_id\":\"{}\",\"ledger_tx\":{},\"balance_micro\":{},\"nodes\":{}}}",
+                    json_escape(&node_id),
+                    tx,
+                    st.ledger.balance(&account),
+                    st.nodes.len()
+                ),
+            )
+        }
+        ("GET", "/") => (
+            200,
+            "{\"name\":\"tazup-incubator\",\"pre_alpha\":true,\"routes\":[\"GET /status\",\"GET /messages\",\"POST /chat\",\"GET /events\",\"GET /ledger\",\"POST /nodes/heartbeat\"]}".into(),
+        ),
+        _ => (404, "{\"error\":\"not found\"}".into()),
+    }
+}
+
+// ---------- HTTP plumbing ----------
+
+fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let peer = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let (method, path, body, client_ip) = loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return,
+        }
+        if buf.len() > MAX_BODY_BYTES + 8192 {
+            return;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(head_end) = text.find("\r\n\r\n") {
+            let head = &text[..head_end];
+            let mut parts = head.split_whitespace();
+            let method = parts.next().unwrap_or("").to_string();
+            let path = parts
+                .next()
+                .unwrap_or("/")
+                .split('?')
+                .next()
+                .unwrap_or("/")
+                .to_string();
+            let content_length: usize = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        v.trim().parse().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            let client_ip = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("x-forwarded-for") {
+                        Some(v.trim().split(',').next().unwrap_or("").trim().to_string())
+                    } else { None }
+                })
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| peer.clone());
+            let body_start = head_end + 4;
+            if buf.len() >= body_start + content_length {
+                let body = String::from_utf8_lossy(
+                    &buf[body_start..body_start + content_length.min(MAX_BODY_BYTES)],
+                )
+                .to_string();
+                break (method, path, body, client_ip);
+            }
+        }
+    };
+
+    let (status, payload) = if method == "OPTIONS" {
+        (204, String::new())
+    } else {
+        handle(&state, &method, &path, &body, &client_ip)
+    };
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        _ => "Not Found",
+    };
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
+         Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn main() {
+    let port: u16 = std::env::args()
+        .nth(1)
+        .and_then(|a| a.parse().ok())
+        .or_else(|| std::env::var("PORT").ok().and_then(|p| p.parse().ok()))
+        .unwrap_or(8787);
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind failed");
+    println!("tazup incubator api (pre-alpha) listening on http://127.0.0.1:{port}");
+    let state = Arc::new(Mutex::new(State::new()));
+    for stream in listener.incoming() {
+        if let Ok(stream) = stream {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || serve_conn(state, stream));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_field_extraction() {
+        let body = r#"{"author":"al \"ice\"","text":"hi\nthere","cpu_percent":25}"#;
+        assert_eq!(json_string_field(body, "author").unwrap(), "al \"ice\"");
+        assert_eq!(json_string_field(body, "text").unwrap(), "hi\nthere");
+        assert_eq!(json_number_field(body, "cpu_percent"), Some(25));
+        assert_eq!(json_string_field(body, "missing"), None);
+    }
+
+    #[test]
+    fn chat_learns_and_charges() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let (status, payload) = handle(
+            &state,
+            "POST",
+            "/chat",
+            r#"{"author":"alice","text":"hello tazup"}"#,
+            "127.0.0.1",
+        );
+        assert_eq!(status, 200);
+        assert!(payload.contains("\"event\""));
+        assert!(payload.contains("\"balance_micro\":-1000"));
+        let st = state.lock().unwrap();
+        assert_eq!(st.messages.len(), 1);
+        assert_eq!(st.events.len(), 2); // seed + chat
+        assert!(st.ledger.books_balance());
+    }
+
+    #[test]
+    fn heartbeat_awards_and_validates() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let (status, _) = handle(
+            &state,
+            "POST",
+            "/nodes/heartbeat",
+            r#"{"node_id":"pc-1","cpu_percent":25,"ram_mb":4096}"#,
+            "127.0.0.1",
+        );
+        assert_eq!(status, 200);
+        let (bad, _) = handle(
+            &state,
+            "POST",
+            "/nodes/heartbeat",
+            r#"{"node_id":"pc-2","cpu_percent":500,"ram_mb":4096}"#,
+            "127.0.0.1",
+        );
+        assert_eq!(bad, 400);
+    }
+}

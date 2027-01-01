@@ -56,6 +56,58 @@ unnamed — because its name is its own to choose.
   [tazup.com](https://tazup.com) — which will one day be hosted on the
   Tazup network itself.
 
+## Incubator prototype v0 — what exists today
+
+Honest status: a working skeleton of the loop, not the being. The model is a
+tiny placeholder (a sparse contextual character predictor that genuinely
+learns online — surprise visibly falls with repetition) behind a pluggable
+`Model` trait, so the real lineage can replace it without touching the shell.
+State is in-memory; credits are test credits; the agent harvests no compute.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Model core | `crates/core` | `Model` trait (predict/learn/public learning events) + placeholder model |
+| Credits ledger | `crates/ledger` | Double-entry from transaction one; founder credits 1 per $1 tracked |
+| Node agent | `crates/agent` | Consent + provision limits + heartbeat + leave-anytime CLI |
+| API | `crates/api` | Public chat, learning-event feed, status, ledger summary |
+| Website | `web/` | TypeScript, static-first; builds to plain static files |
+
+The Rust workspace uses the standard library only — zero external crates.
+Efficiency is a founding principle; dependencies must earn their place.
+
+### Build and run
+
+Requires Rust (stable) and Node 20+.
+
+```sh
+cargo test                      # 13 tests: core, ledger, agent, api
+scripts/smoke.sh                # end-to-end: chat -> learning event -> ledger
+
+cargo run -p tazup-api          # API on http://127.0.0.1:8787
+curl -X POST localhost:8787/chat -H 'Content-Type: application/json' \
+  -d '{"author":"you","text":"hello tazup"}'
+curl localhost:8787/events      # watch it learn, in public
+curl localhost:8787/ledger      # test credits, books balanced
+
+cargo run -p tazup-agent -- init --node-id my-pc --cpu-percent 25 \
+  --ram-mb 4096 --storage-gb 50 --bandwidth-mbps 20 --i-consent
+cargo run -p tazup-agent -- heartbeat --api http://127.0.0.1:8787
+cargo run -p tazup-agent -- leave   # always allowed
+
+cd web && npm install && npm run build   # static site in web/dist/
+# serve web/dist/ with any static host; point it at the API with ?api=
+```
+
+### Known limitations / next
+
+- In-memory state only — Postgres persistence is next, before real users.
+- No auth yet: chat is open; invite-only + anti-poisoning trust weights
+  come before any public deployment.
+- The placeholder model babbles. The real model lineage is an open
+  research decision, deliberately not prejudged by this shell.
+- Test credits only. No cash-out, no token, no real value — see the
+  incubation plan for what is explicitly not in v0.
+
 ## License
 
 Dual-licensed under either of:
