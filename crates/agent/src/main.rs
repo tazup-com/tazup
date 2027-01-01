@@ -143,9 +143,21 @@ fn load(args: &HashMap<String, String>) -> Result<Provision, String> {
 }
 
 fn post_json(api: &str, path: &str, body: &str) -> Result<String, String> {
+    if let Some(rest) = api.strip_prefix("https://") {
+        // Std-only Rust has no TLS client; curl is a system tool.
+        let url = format!("https://{}{path}", rest.trim_end_matches('/'));
+        let out = std::process::Command::new("curl")
+            .args(["-sS", "--max-time", "15", "-X", "POST",
+                   "-H", "Content-Type: application/json", "-d", body, &url])
+            .output().map_err(|e| format!("curl: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("heartbeat failed (curl exit {:?})", out.status.code()));
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
     let rest = api
         .strip_prefix("http://")
-        .ok_or("only http:// API URLs are supported in v0")?;
+        .ok_or("only http:// or https:// API URLs are supported")?;
     let hostport = rest.split('/').next().unwrap_or(rest);
     let mut stream =
         TcpStream::connect(hostport).map_err(|e| format!("connect {hostport}: {e}"))?;
