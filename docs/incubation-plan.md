@@ -111,7 +111,7 @@ Drafted after the chat-only page went live at tazup.com on December 31, 2026. Th
 
 ### Track 1 — Publish and protect what's already alive (tonight → this week)
 - Tonight: founder review, founding push to GitHub (staged as separate check-ins so the history shows each deploy), then connect Azure GitHub deployment for the chat-only page.
-- Gate before any promotion: anti-poisoning. Today anyone who finds the site can teach it anything, permanently, at full strength. Before inviting attention: rate limits, author identity, and trust-weighted learning (whose words move the model, and how much).
+- Gate before any promotion: anti-poisoning. Update 2026-12-31: first memory archived, clean-slate preschool restart; learning is teacher-only until ready, chat public to watch. Before reopening outside teaching/promotion: author identity and trust-weighted learning (whose words move the model, and how much); rate limits done.
 - Trademark intent-to-use filing before public launch (already decided; see name/trademark note above).
 
 ### Track 2 — Give it a real brain (critical path)
