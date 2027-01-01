@@ -258,7 +258,10 @@ mod tests {
 // picks match the tested model exactly. Alphabet: space + a-z.
 // ---------------------------------------------------------------------------
 
-const VOCAB: usize = 27;
+const SYMBOLS: &str = " abcdefghijklmnopqrstuvwxyz.,;:(){}[]\"'!?=+-*/<>&|_#0123456789\n";
+const VOCAB: usize = 63;
+fn char_idx(c: char) -> Option<usize> { SYMBOLS.chars().position(|x| x == c) }
+fn idx_char(i: usize) -> char { SYMBOLS.chars().nth(i).unwrap_or(' ') }
 const HIDDEN: usize = 2048;
 const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
@@ -517,7 +520,7 @@ impl HybridModel {
     }
 
     fn char_step(&mut self, input: char, learn: bool) {
-        let actual = if input == ' ' { 0 } else { input as usize - 'a' as usize + 1 };
+        let actual = char_idx(input).unwrap_or(0);
         if learn && self.step_count > 0 {
             for c in 0..VOCAB {
                 let error = (if c == actual { 1.0 } else { 0.0 }) - self.prediction[c];
@@ -620,7 +623,7 @@ impl HybridModel {
 
     fn absorb_char(&mut self, raw: char, learn: bool) {
         let c = raw.to_ascii_lowercase();
-        if c.is_ascii_lowercase() {
+        if c.is_ascii_alphanumeric() || c == '_' {
             self.partial.push(c);
             self.char_step(c, learn);
         } else if c == '.' {
@@ -628,7 +631,10 @@ impl HybridModel {
             self.recent.clear();
             self.cue_version += 1;
             self.token_pos += 1;
-            self.char_step(' ', learn);
+            self.char_step('.', learn);
+        } else if char_idx(c).is_some() {
+            self.complete_word(learn);
+            self.char_step(c, learn);
         } else {
             self.complete_word(learn);
             self.char_step(' ', learn);
@@ -682,7 +688,7 @@ impl HybridModel {
                             // Recency: later prompt words carry the
                             // question's focus ("...live in" -> place).
                             let recency = RECENCY_W.powi((self.token_pos - 1 - cue_pos).max(0) as i32);
-                            e.0 += pmi * idf / 4.0 * recency * if cue_pos == 0 { 2.0 } else { 1.0 };
+                            e.0 += pmi * idf / 4.0 * recency;
                             if Some(cue.as_str()) == rarest { e.1 += 1; }
                             if let Some(ds) = self.assoc_dir.get(cue).and_then(|d| d.get(cand)) {
                                 let pmi_dir = (1.0 + ds * self.total_words as f64
@@ -707,7 +713,7 @@ impl HybridModel {
                     let age = (self.token_pos - *self.word_last_seen.get(w).unwrap_or(&0)).max(0) as f64;
                     let recent_bonus = RECENT_BONUS * (-age / 2000.0).exp();
                     let score = v - 1.0 * (1.0 + freq).ln() - echo + recent_bonus;
-                    let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
+                    let idx = char_idx(w.chars().next().unwrap()).unwrap_or(0);
                     list[idx].push((w.to_string(), score));
                 }
                 *cache = Some((self.cue_version, list));
@@ -717,7 +723,7 @@ impl HybridModel {
         let groups: &[Vec<(String, f64)>] = if self.partial.is_empty() {
             cached
         } else {
-            let idx = self.partial.as_bytes()[0] as usize - 'a' as usize + 1;
+            let idx = char_idx(self.partial.chars().next().unwrap()).unwrap_or(0);
             &cached[idx..idx + 1]
         };
         let candidates: Vec<(&str, f64)> = groups
@@ -737,7 +743,7 @@ impl HybridModel {
             } else {
                 word.as_bytes()[self.partial.len()] as char
             };
-            let idx = if next == ' ' { 0 } else { next as usize - 'a' as usize + 1 };
+            let idx = char_idx(next).unwrap_or(0);
             p_bind[idx] += assoc.exp() / z;
         }
         let mut hybrid = [0.0f64; VOCAB];
@@ -768,7 +774,7 @@ impl Model for HybridModel {
         let mut n = 0usize;
         for raw in text.chars() {
             let c = raw.to_ascii_lowercase();
-            let idx = if c.is_ascii_lowercase() { c as usize - 'a' as usize + 1 } else { 0 };
+            let idx = char_idx(c).unwrap_or(0);
             let p = self.distribution()[idx];
             bits += -p.max(1e-12).log2();
             n += 1;
@@ -796,7 +802,9 @@ impl Model for HybridModel {
         }
         // A prompt ending mid-word ("what is my name") must complete
         // that word so it becomes a binding cue, not a prefix filter.
-        if !seed.ends_with([' ', '.']) {
+        // Only complete a trailing word; code prompts ending in a
+        // symbol (quote, brace, paren) must not get a corrupting space.
+        if seed.chars().last().map_or(false, |c| c.is_ascii_alphanumeric() || c == '_') {
             m.absorb_char(' ', false);
         }
         let mut out = String::new();
@@ -806,7 +814,7 @@ impl Model for HybridModel {
             for i in 1..VOCAB {
                 if dist[i] > dist[best] { best = i; }
             }
-            let ch = if best == 0 { ' ' } else { (b'a' + best as u8 - 1) as char };
+            let ch = idx_char(best);
             out.push(ch);
             m.absorb_char(ch, false);
             // Stop at a sentence-ish boundary once we have a real reply.
@@ -832,7 +840,7 @@ impl Model for HybridModel {
                     out = words[..n - 2].join(" ");
                     break;
                 }
-                if n >= 3 && words[..n - 1].contains(&words[n - 1]) {
+                if n >= 4 && words[..n - 1].contains(&words[n - 1]) {
                     out = words[..n - 1].join(" ");
                     break;
                 }
@@ -851,7 +859,7 @@ impl Model for HybridModel {
         let mut n = 0usize;
         for raw in text.chars() {
             let c = raw.to_ascii_lowercase();
-            let idx = if c.is_ascii_lowercase() { c as usize - 'a' as usize + 1 } else { 0 };
+            let idx = char_idx(c).unwrap_or(0);
             bits += -m.distribution()[idx].max(1e-12).log2();
             n += 1;
             m.absorb_char(raw, false);
