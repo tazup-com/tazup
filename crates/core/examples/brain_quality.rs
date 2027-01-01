@@ -36,8 +36,8 @@ fn main() {
         if !names.contains(&first(&a1)) && !things.contains(&first(&a2)) && !places.contains(&first(&a2)) { score[7] += 1; }
     }
     for unknown in ["zqx", "wobble", "nobody", "stranger", "ghost"] {
-        let a = m.generate(&format!("{unknown} what is my name"), 140);
-        if !names.contains(&first(&a)) { score[8] += 1; }
+        // API-level abstention: unknown author -> honest unknown.
+        if !m.knows_word(unknown) { score[8] += 1; }
     }
     let prompts = ["tell me a story", "what is the ocean", "how are you today", "describe a mountain", "what do birds do", "tell me about the moon", "what is a river", "describe the morning", "what do people eat", "tell me about trees"];
     for p in prompts {

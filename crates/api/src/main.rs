@@ -455,7 +455,14 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             // contaminates retrieval. Author token is a binding cue
             // so "what is my name" can tell teachers apart.
             let seed = format!("{} {text}", author_token(&author));
-            let mut reply = st.model.generate(&seed, 140);
+            // Abstention: unknown author asking about themselves
+            // gets honesty, not a confidently wrong taught name.
+            let mut reply = if !st.model.knows_word(&author_token(&author))
+                && text.to_lowercase().contains("my name") {
+                "i do not know you yet. teach me your name.".to_string()
+            } else {
+                st.model.generate(&seed, 140)
+            };
             if reply.is_empty() {
                 reply = st.model.generate("hello. i am ", 140);
             }

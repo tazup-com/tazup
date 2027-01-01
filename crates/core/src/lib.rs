@@ -263,6 +263,7 @@ const HIDDEN: usize = 2048;
 const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
 const DIR_W: f64 = 1.0;
+const RECENCY_W: f64 = 1.0;
 
 /// Every word binds. No hardcoded vocabulary: function-word-ness is
 /// learned from distribution (IDF cue weighting + candidate
@@ -455,6 +456,10 @@ impl HybridModel {
         }
     }
 
+    pub fn knows_word(&self, w: &str) -> bool {
+        self.content_vocab.contains(w)
+    }
+
     /// Association pairs known (reported as "contexts" in status).
     pub fn contexts(&self) -> usize {
         self.assoc.values().map(|d| d.len()).sum()
@@ -590,21 +595,21 @@ impl HybridModel {
                 // sparse attention, emergent — generic prompt words
                 // are ignored because they are frequent, not because
                 // a list says so.
-                let mut cues: Vec<&String> = Vec::new();
+                let mut cues: Vec<(&String, i64)> = Vec::new();
                 let mut seen = std::collections::HashSet::new();
                 for (cue, pos) in self.recent.iter().rev() {
                     if !seen.insert(cue.as_str()) { continue; }
                     if self.token_pos - pos > 12 { continue; }
-                    if self.assoc.contains_key(cue) { cues.push(cue); }
+                    if self.assoc.contains_key(cue) { cues.push((cue, *pos)); }
                 }
                 cues.sort_by(|a, b| {
-                    let ca = *self.word_counts.get(*a).unwrap_or(&0);
-                    let cb = *self.word_counts.get(*b).unwrap_or(&0);
+                    let ca = *self.word_counts.get(a.0).unwrap_or(&0);
+                    let cb = *self.word_counts.get(b.0).unwrap_or(&0);
                     ca.cmp(&cb)
                 });
                 cues.truncate(4);
-                let rarest = cues.first().map(|c| c.as_str());
-                for cue in cues {
+                let rarest = cues.first().map(|c| c.0.as_str());
+                for (cue, cue_pos) in cues {
                     if let Some(outs) = self.assoc.get(cue) {
                         // IDF cue weighting: a cue bound to everything
                         // ("name", taught with every fact) says little;
@@ -622,20 +627,21 @@ impl HybridModel {
                                 / ((cue_count + 1.0) * (cand_count + 1.0))).ln();
                             let e = raw_assoc.entry(cand.as_str()).or_insert((0.0, 0));
                             let idf = ((self.total_words as f64 + 1.0) / (cue_count + 1.0)).ln() + 1.0;
-                            e.0 += pmi * idf / 4.0;
+                            // Recency: later prompt words carry the
+                            // question's focus ("...live in" -> place).
+                            let recency = RECENCY_W.powi((self.token_pos - 1 - cue_pos).max(0) as i32);
+                            e.0 += pmi * idf / 4.0 * recency;
                             if Some(cue.as_str()) == rarest { e.1 += 1; }
                             if let Some(ds) = self.assoc_dir.get(cue).and_then(|d| d.get(cand)) {
                                 let pmi_dir = (1.0 + ds * self.total_words as f64
                                     / ((cue_count + 1.0) * (cand_count + 1.0))).ln();
-                                e.0 += DIR_W * pmi_dir * idf / 4.0;
+                                e.0 += DIR_W * pmi_dir * idf / 4.0 * recency;
                             }
                         }
                     }
                 }
                 let mut list: Vec<Vec<(String, f64)>> = vec![Vec::new(); VOCAB];
                 for (w, (v, rarest_support)) in raw_assoc.into_iter().filter(|(_, (v, rs))| *v > 0.0 && *rs > 0) {
-                    let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
-                    let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
                     let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
                     // Echo penalty: a candidate already in the prompt
                     // (not in author position) is usually the model
