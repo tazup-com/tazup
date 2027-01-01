@@ -262,6 +262,7 @@ const VOCAB: usize = 27;
 const HIDDEN: usize = 2048;
 const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
+const DIR_W: f64 = 1.0;
 
 /// Every word binds. No hardcoded vocabulary: function-word-ness is
 /// learned from distribution (IDF cue weighting + candidate
@@ -411,6 +412,7 @@ pub struct HybridModel {
     prediction: [f64; VOCAB],
     step_count: u64,
     assoc: HashMap<String, HashMap<String, f64>>,
+    assoc_dir: HashMap<String, HashMap<String, f64>>,
     content_vocab: std::collections::HashSet<String>,
     word_counts: HashMap<String, u64>,
     total_words: u64,
@@ -439,6 +441,7 @@ impl HybridModel {
             prediction: [1.0 / VOCAB as f64; VOCAB],
             step_count: 0,
             assoc: HashMap::new(),
+            assoc_dir: HashMap::new(),
             content_vocab: std::collections::HashSet::new(),
             word_counts: HashMap::new(),
             total_words: 0,
@@ -539,10 +542,13 @@ impl HybridModel {
                 }
                 for (other, pos) in others {
                     let d = self.token_pos - pos;
-                    if d <= 0 || d > 12 { continue; } // self-binding allowed: author cue supports own name
+                    if d <= 0 || d > 12 { continue; } // self-binding: author cue supports own name
                     let add = 0.85f64.powi(d as i32);
                     *self.assoc.entry(other.clone()).or_default().entry(w.clone()).or_insert(0.0) += add;
-                    *self.assoc.entry(w.clone()).or_default().entry(other).or_insert(0.0) += add;
+                    *self.assoc.entry(w.clone()).or_default().entry(other.clone()).or_insert(0.0) += add;
+                    if d == 1 {
+                        *self.assoc_dir.entry(other).or_default().entry(w.clone()).or_insert(0.0) += add;
+                    }
                 }
             }
             self.recent.push((w, self.token_pos));
@@ -618,13 +624,26 @@ impl HybridModel {
                             let idf = ((self.total_words as f64 + 1.0) / (cue_count + 1.0)).ln() + 1.0;
                             e.0 += pmi * idf / 4.0;
                             if Some(cue.as_str()) == rarest { e.1 += 1; }
+                            if let Some(ds) = self.assoc_dir.get(cue).and_then(|d| d.get(cand)) {
+                                let pmi_dir = (1.0 + ds * self.total_words as f64
+                                    / ((cue_count + 1.0) * (cand_count + 1.0))).ln();
+                                e.0 += DIR_W * pmi_dir * idf / 4.0;
+                            }
                         }
                     }
                 }
                 let mut list: Vec<Vec<(String, f64)>> = vec![Vec::new(); VOCAB];
                 for (w, (v, rarest_support)) in raw_assoc.into_iter().filter(|(_, (v, rs))| *v > 0.0 && *rs > 0) {
                     let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
-                    let score = v - 0.25 * (1.0 + freq).ln();
+                    let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
+                    let freq = *self.word_counts.get(w).unwrap_or(&0) as f64;
+                    // Echo penalty: a candidate already in the prompt
+                    // (not in author position) is usually the model
+                    // repeating the question, not answering it.
+                    let echo = if self.recent.iter().any(|(rw, pos)| rw == w && *pos > 0) {
+                        3.0
+                    } else { 0.0 };
+                    let score = v - 0.5 * (1.0 + freq).ln() - echo;
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
                     list[idx].push((w.to_string(), score));
                 }
@@ -748,6 +767,13 @@ impl Model for HybridModel {
                 }
                 if n >= 4 && words[n - 2..] == words[n - 4..n - 2] {
                     out = words[..n - 2].join(" ");
+                    break;
+                }
+                if n >= 3 && words[..n - 1].contains(&words[n - 1]) {
+                    out = words[..n - 1].join(" ");
+                    break;
+                }
+                if n >= 16 {
                     break;
                 }
             }

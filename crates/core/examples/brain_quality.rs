@@ -1,0 +1,56 @@
+use tazup_core::{HybridModel, Model};
+fn first(s: &str) -> &str { s.split_whitespace().next().unwrap_or("") }
+fn main() {
+    let facts = [
+        ("bram","sundials","bergen"),("celia","accordions","paris"),("dario","lighthouses","naples"),
+        ("esme","tidepools","cornwall"),("finn","embroidery","dublin"),("greta","falconry","salzburg"),
+        ("hamid","cartography","cairo"),("iris","stargazing","reykjavik"),("jonas","origami","kyoto"),
+        ("kira","pottery","santafe"),("lucas","astronomy","atacama"),("mabel","sailing","auckland"),
+        ("nico","gardening","provence"),("opal","photography","marrakech"),("pavel","baking","prague"),
+        ("rhea","hiking","banff"),("silas","chess","budapest"),("tamsin","knitting","edinburgh"),
+        ("umar","rowing","oxford"),("vera","birdwatching","tasmania"),
+    ];
+    let mut m = HybridModel::new();
+    m.learn("seed", "hello. i am learning in public. every conversation teaches me. tazup is a movement to raise an ai on devices people provision, for the benefit of all life. talk to me and watch me learn. ");
+    let dense = "the history of the island spans many centuries. traders arrived by ship and built harbors along the coast. mountains rise in the interior and rivers run to the sea. people farm the valleys and fish the waters. ";
+    for (i, (name, thing, place)) in facts.iter().enumerate() {
+        m.learn("chat", &format!("{name} my name is {name} and i like {thing} and i live in {place}. "));
+        if i % 4 == 3 { m.learn("url", dense); }
+        if i % 5 == 4 { m.learn("chat", "someone hello everyone this is fun today. "); }
+    }
+    let names: Vec<&str> = facts.iter().map(|f| f.0).collect();
+    let things: Vec<&str> = facts.iter().map(|f| f.1).collect();
+    let places: Vec<&str> = facts.iter().map(|f| f.2).collect();
+    let mut score = [0usize; 10];
+    for (i, (name, thing, place)) in facts.iter().enumerate() {
+        if first(&m.generate(&format!("i like {thing} and my name is "), 140)) == *name { score[0] += 1; }
+        if first(&m.generate(&format!("my name is {name} and i like "), 140)) == *thing { score[1] += 1; }
+        if first(&m.generate(&format!("my name is {name} and i live in "), 140)) == *place { score[2] += 1; }
+        if first(&m.generate(&format!("{name} what is my name"), 140)) == *name { score[3] += 1; }
+        if first(&m.generate(&format!("{name} what do i like"), 140)) == *thing { score[4] += 1; }
+        if first(&m.generate(&format!("{name} where do i live"), 140)) == *place { score[5] += 1; }
+        let q = ["who am i", "tell me my name", "do you know my name"][i % 3];
+        if first(&m.generate(&format!("{name} {q}"), 140)) == *name { score[6] += 1; }
+        let a1 = m.generate(&format!("{name} what do i like"), 140);
+        let a2 = m.generate(&format!("{name} what is my name"), 140);
+        if !names.contains(&first(&a1)) && !things.contains(&first(&a2)) && !places.contains(&first(&a2)) { score[7] += 1; }
+    }
+    for unknown in ["zqx", "wobble", "nobody", "stranger", "ghost"] {
+        let a = m.generate(&format!("{unknown} what is my name"), 140);
+        if !names.contains(&first(&a)) { score[8] += 1; }
+    }
+    let prompts = ["tell me a story", "what is the ocean", "how are you today", "describe a mountain", "what do birds do", "tell me about the moon", "what is a river", "describe the morning", "what do people eat", "tell me about trees"];
+    for p in prompts {
+        let a = m.generate(p, 300);
+        let words: Vec<&str> = a.split_whitespace().collect();
+        let mut ok = words.len() >= 3 && words.len() <= 40;
+        for w in words.windows(3) { if w[0] == w[1] && w[1] == w[2] { ok = false; } }
+        for w in words.windows(6) { if w[..3] == w[3..] { ok = false; } }
+        if ok { score[9] += 1; } else { println!("fluency fail {p:?} -> {a:?}"); }
+    }
+    let bars = [18,18,15,18,15,15,15,18,4,10];
+    let labels = ["hello","reverse","place","qa-name","qa-thing","qa-place","paraphrase-qa","discrimination","negative","fluency"];
+    for i in 0..10 {
+        println!("{}: {}/{} bar {} {}", labels[i], score[i], if i == 8 {5} else if i == 9 {10} else {20}, bars[i], if score[i] >= bars[i] {"PASS"} else {"FAIL"});
+    }
+}
