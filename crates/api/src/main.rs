@@ -46,6 +46,7 @@ struct State {
     events: Vec<LearningEvent>,
     ledger: Ledger,
     nodes: HashMap<String, String>, // node_id -> last heartbeat JSON summary
+    rate: HashMap<String, Vec<u64>>, // ip -> recent action timestamps (anti-poisoning v0)
     log_path: Option<String>,
 }
 
@@ -57,6 +58,7 @@ impl State {
             events: Vec::new(),
             ledger: Ledger::new(),
             nodes: HashMap::new(),
+            rate: HashMap::new(),
             log_path: std::env::var("TAZUP_CHAT_LOG").ok(),
         };
         // Seed text so the first visitor meets something that can babble.
@@ -272,13 +274,20 @@ fn extract_text(html: &str) -> String {
 const MAX_LEARN_CHARS: usize = 60_000;
 
 fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (u16, String) {
-    let author = json_string_field(body, "author").unwrap_or_else(|| "anonymous".into());
+    let author: String = json_string_field(body, "author")
+        .unwrap_or_else(|| "anonymous".into()).chars().take(40).collect();
     let url = match json_string_field(body, "url") {
         Some(u) if u.len() <= 2000 => u.trim().to_string(),
         _ => return (400, "{\"error\":\"url required\"}".into()),
     };
     if let Err(e) = validate_public_url(&url) {
         return (400, format!("{{\"error\":\"{}\"}}", json_escape(&e)));
+    }
+    {
+        let mut st = state.lock().unwrap();
+        if !rate_ok(&mut st, client_ip, "learn") {
+            return (429, "{\"error\":\"rate limit: 3 link-teaches per 10 minutes per teacher\"}".into());
+        }
     }
     // Fetch WITHOUT holding the state lock, so chat stays responsive.
     let html = match fetch_url(&url) {
@@ -323,6 +332,19 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
         "{{\"seq\":{},\"url\":\"{}\",\"chars_learned\":{},\"total_chars\":{},\"truncated\":{},\"limit\":{},\"reply\":\"{}\",\"event\":{}}}",
         seq, json_escape(&url), chars, total_chars, truncated, MAX_LEARN_CHARS, json_escape(&reply), event_json(&event)
     ))
+}
+
+/// Anti-poisoning v0: per-IP sliding-window rate limit.
+/// Chat: 30/min. Link-teach: 3 per 10 min (it moves the model far more).
+fn rate_ok(st: &mut State, ip: &str, kind: &str) -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (window, max) = if kind == "learn" { (600, 3) } else { (60, 30) };
+    let key = format!("{kind}:{ip}");
+    let hits = st.rate.entry(key).or_default();
+    hits.retain(|t| now.saturating_sub(*t) < window);
+    if hits.len() >= max { return false; }
+    hits.push(now);
+    true
 }
 
 // ---------- routing ----------
@@ -409,7 +431,11 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             )
         }
         ("POST", "/chat") => {
-            let author = json_string_field(body, "author").unwrap_or_else(|| "anonymous".into());
+            if !rate_ok(&mut st, client_ip, "chat") {
+                return (429, "{\"error\":\"rate limit: slow down, teacher (30 messages/min)\"}".into());
+            }
+            let author: String = json_string_field(body, "author")
+                .unwrap_or_else(|| "anonymous".into()).chars().take(40).collect();
             let text = match json_string_field(body, "text") {
                 Some(t) if !t.trim().is_empty() && t.chars().count() <= 2000 => t,
                 _ => return (400, "{\"error\":\"text required (1..=2000 chars)\"}".into()),
@@ -573,6 +599,7 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        429 => "Too Many Requests",
         _ => "Not Found",
     };
     let resp = format!(
@@ -643,6 +670,18 @@ mod tests {
         assert!(validate_public_url("https://example.com:8443/").is_err());
         let text = extract_text("<html><head><style>x{}</style><script>evil()</script></head><body><h1>Hawaii</h1><p>Islands &amp; ocean.</p></body></html>");
         assert_eq!(text, "hawaii islands & ocean.");
+    }
+
+    #[test]
+    fn rate_limit_blocks_flood() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let mut last = 0;
+        for _ in 0..35 {
+            let (status, _) = handle(&state, "POST", "/chat",
+                r#"{"author":"flood","text":"spam"}"#, "203.0.113.9");
+            last = status;
+        }
+        assert_eq!(last, 429);
     }
 
     #[test]
