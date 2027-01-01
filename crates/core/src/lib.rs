@@ -264,7 +264,7 @@ const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
 
 const STOPWORDS: &[&str] = &[
-    "hello","my","name","is","i","am","and","like","likes","nice","to","meet","you","the",
+    "hello","my","is","i","am","and","like","likes","nice","to","meet","you","the",
     "person","who","called","what","are","one","a","an","of","in","on","it","that","this",
     "was","for","with","as","by","at","from","or","be","were","had","has","have","not",
     "but","all","she","he","they","we","her","his","their","there","when","which","do",
@@ -577,19 +577,34 @@ impl HybridModel {
         let cached = {
             let stale = cache.as_ref().map(|(v, _)| *v != self.cue_version).unwrap_or(true);
             if stale {
-                let mut raw_assoc: HashMap<&str, f64> = HashMap::new();
+                let mut raw_assoc: HashMap<&str, (f64, usize)> = HashMap::new();
                 let mut seen = std::collections::HashSet::new();
                 for (cue, pos) in self.recent.iter().rev() {
                     if !seen.insert(cue.as_str()) { continue; }
                     if self.token_pos - pos > 12 { continue; }
                     if let Some(outs) = self.assoc.get(cue) {
+                        // IDF cue weighting: a cue bound to everything
+                        // ("name", taught with every fact) says little;
+                        // a rare cue ("bananas") says a lot. Without
+                        // this, "name" as a content word (needed for
+                        // "what is my name") drowns the thing cue.
+                        let idf = (1.0 + self.content_vocab.len() as f64
+                            / (1.0 + outs.len() as f64)).ln();
                         for (cand, strength) in outs {
-                            *raw_assoc.entry(cand.as_str()).or_insert(0.0) += 6.0 * strength;
+                            let e = raw_assoc.entry(cand.as_str()).or_insert((0.0, 0));
+                            e.0 += 6.0 * strength * idf;
+                            e.1 += 1;
                         }
                     }
                 }
                 let mut list: Vec<Vec<(String, f64)>> = vec![Vec::new(); VOCAB];
-                for (w, v) in raw_assoc.into_iter().filter(|(_, v)| *v > 0.0) {
+                // Cue conjunction: if any candidate is supported by
+                // 2+ cues (thing AND name), keep only those — a
+                // generic cue alone must not flood the candidate set.
+                let max_support = raw_assoc.values().map(|v| v.1).max().unwrap_or(0);
+                for (w, (v, support)) in raw_assoc.into_iter()
+                    .filter(|(w, (v, support))| *v > 0.0 && *w != "name" && (max_support < 2 || *support >= 2))
+                {
                     let idx = w.as_bytes()[0] as usize - 'a' as usize + 1;
                     list[idx].push((w.to_string(), 3.0 * (v / 3.0).tanh()));
                 }
@@ -691,6 +706,22 @@ impl Model for HybridModel {
             if out.len() >= 40 && out.ends_with("  ") {
                 break;
             }
+            // Greedy decoding loops ("matt matt matt", "is my name is
+            // my name"): when a completed word repeats the previous
+            // word, or a 3-word phrase repeats, truncate before the
+            // repeat and stop. Generation-only; learning unchanged.
+            if ch == ' ' {
+                let words: Vec<&str> = out.split_whitespace().collect();
+                let n = words.len();
+                if n >= 2 && words[n - 1] == words[n - 2] {
+                    out = words[..n - 1].join(" ");
+                    break;
+                }
+                if n >= 6 && words[n - 3..] == words[n - 6..n - 3] {
+                    out = words[..n - 3].join(" ");
+                    break;
+                }
+            }
         }
         out.trim().to_string()
     }
@@ -765,6 +796,21 @@ mod hybrid_tests {
         assert!(hello >= 15, "hello {hello}/20");
         assert!(paraphrase >= 30, "paraphrase {paraphrase}/40");
         assert!(reverse >= 15, "reverse {reverse}/20");
+    }
+
+    #[test]
+    fn hybrid_question_form_and_no_loop() {
+        // Live feedback 2026-12-31: "What is my name" looped
+        // "is my name is my name..." and never answered.
+        let mut m = HybridModel::new();
+        m.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
+        m.learn("teach", "hello. my name is matt. i am matt and i like halo. nice to meet you. ");
+        let out = m.generate("what is my name", 140);
+        assert_eq!(out.split_whitespace().next(), Some("matt"), "got {out:?}");
+        let words: Vec<&str> = out.split_whitespace().collect();
+        assert!(words.windows(2).all(|w| w[0] != w[1]), "loop in {out:?}");
+        let out2 = m.generate("i like halo and my name is ", 140);
+        assert_eq!(out2.split_whitespace().next(), Some("matt"), "got {out2:?}");
     }
 
     #[test]
