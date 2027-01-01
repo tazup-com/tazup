@@ -10,6 +10,8 @@
 //! - `GET  /events`           — public learning-event feed
 //! - `GET  /ledger`           — balances + recent transactions
 //! - `POST /nodes/heartbeat`  — register node, award test credits
+//! - `POST /learn-url`        — {author, url}: fetch a public page,
+//!                              extract its text, learn it in public
 //!
 //! Std-only HTTP/1.1, thread per connection. State is in-memory v0.
 //! TODO before real users: Postgres persistence, invite-only auth,
@@ -77,7 +79,12 @@ impl State {
                         json_string_field(line, "text"),
                     ) else { continue };
                     let reply = json_string_field(line, "reply").unwrap_or_default();
-                    let ev = s.model.learn("chat-replay", &format!("{text} "));
+                    let learned = json_string_field(line, "learned").unwrap_or_default();
+                    let ev = if learned.is_empty() {
+                        s.model.learn("chat-replay", &format!("{text} "))
+                    } else {
+                        s.model.learn("url-replay", &learned)
+                    };
                     s.events.push(ev);
                     let seq = s.messages.len() as u64 + 1;
                     s.messages.push(Message { seq, author, text, reply });
@@ -162,6 +169,156 @@ fn event_json(e: &LearningEvent) -> String {
     )
 }
 
+
+// ---------- learn from a public link ----------
+
+/// SSRF guard v0: http/https only, no credentials, no localhost or
+/// private/loopback/link-local IP literals, default ports only.
+/// (DNS-rebinding to a private address is not fully excluded in v0;
+/// the fetch runs unprivileged with tight time/size caps.)
+fn validate_public_url(url: &str) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or("url must start with http:// or https://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("url host missing or credentials not allowed".into());
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if let Some(port) = authority.split(':').nth(1) {
+        if port != "80" && port != "443" {
+            return Err("only default ports 80/443 allowed".into());
+        }
+    }
+    if host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") {
+        return Err("local hosts not allowed".into());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let bad = match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+        };
+        if bad {
+            return Err("private/loopback addresses not allowed".into());
+        }
+    }
+    Ok(())
+}
+
+/// Fetch a page with curl (std-only Rust has no TLS client; curl is a
+/// system tool, not a crate dependency). Hard caps: 20s, 2 MB, 3 redirects,
+/// http/https only including redirects.
+fn fetch_url(url: &str) -> Result<String, String> {
+    let out = std::process::Command::new("curl")
+        .args([
+            "-sSL", "--max-time", "20", "--max-filesize", "2000000",
+            "--max-redirs", "3", "--proto", "=http,https",
+            "--proto-redir", "=http,https",
+            "-A", "tazup-incubator/0.1 (+https://tazup.com; learning in public)",
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("fetch failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("fetch failed (curl exit {:?})", out.status.code()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Crude HTML -> text: drop script/style, strip tags, decode common
+/// entities, collapse whitespace, lowercase (the model learns lowercase).
+fn extract_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut cleaned = String::with_capacity(html.len());
+    let mut rest = lower.as_str();
+    loop {
+        let (tag, close) = if let Some(i) = rest.find("<script") {
+            if rest.find("<style").map(|j| i < j).unwrap_or(true) {
+                (i, "</script>")
+            } else {
+                (rest.find("<style").unwrap(), "</style>")
+            }
+        } else if let Some(i) = rest.find("<style") {
+            (i, "</style>")
+        } else {
+            cleaned.push_str(rest);
+            break;
+        };
+        cleaned.push_str(&rest[..tag]);
+        match rest[tag..].find(close) {
+            Some(end) => rest = &rest[tag + end + close.len()..],
+            None => break,
+        }
+    }
+    let mut text = String::with_capacity(cleaned.len());
+    let mut in_tag = false;
+    for c in cleaned.chars() {
+        match c {
+            '<' => { in_tag = true; text.push(' '); }
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text
+        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const MAX_LEARN_CHARS: usize = 60_000;
+
+fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (u16, String) {
+    let author = json_string_field(body, "author").unwrap_or_else(|| "anonymous".into());
+    let url = match json_string_field(body, "url") {
+        Some(u) if u.len() <= 2000 => u.trim().to_string(),
+        _ => return (400, "{\"error\":\"url required\"}".into()),
+    };
+    if let Err(e) = validate_public_url(&url) {
+        return (400, format!("{{\"error\":\"{}\"}}", json_escape(&e)));
+    }
+    // Fetch WITHOUT holding the state lock, so chat stays responsive.
+    let html = match fetch_url(&url) {
+        Ok(h) => h,
+        Err(e) => return (400, format!("{{\"error\":\"{}\"}}", json_escape(&e))),
+    };
+    let mut text = extract_text(&html);
+    if text.chars().count() < 50 {
+        return (400, "{\"error\":\"could not extract readable text from that page\"}".into());
+    }
+    text = text.chars().take(MAX_LEARN_CHARS).collect();
+    let chars = text.chars().count();
+
+    let mut st = state.lock().unwrap();
+    let event = st.model.learn(&format!("url:{url}"), &format!("{text} "));
+    st.events.push(event.clone());
+    let reply = format!(
+        "i read {} and learned from {} characters. ask me about it. {}",
+        url, chars, st.model.generate("i learned ", 100)
+    );
+    let msg_text = format!("📖 learn from {url}");
+    let seq = st.messages.len() as u64 + 1;
+    st.messages.push(Message { seq, author: author.clone(), text: msg_text.clone(), reply: reply.clone() });
+    if let Some(path) = st.log_path.clone() {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let line = format!(
+            "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"learned\":\"{}\"}}\n",
+            ts, json_escape(client_ip), json_escape(&author),
+            json_escape(&msg_text), json_escape(&reply), json_escape(&text)
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+        eprintln!("[learn-url] ts={ts} ip={client_ip} author={author} url={url} chars={chars}");
+    }
+    (200, format!(
+        "{{\"seq\":{},\"url\":\"{}\",\"chars_learned\":{},\"reply\":\"{}\",\"event\":{}}}",
+        seq, json_escape(&url), chars, json_escape(&reply), event_json(&event)
+    ))
+}
 
 // ---------- routing ----------
 
@@ -402,6 +559,8 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
 
     let (status, payload) = if method == "OPTIONS" {
         (204, String::new())
+    } else if method == "POST" && path == "/learn-url" {
+        handle_learn_url(&state, &body, &client_ip)
     } else {
         handle(&state, &method, &path, &body, &client_ip)
     };
@@ -467,6 +626,18 @@ mod tests {
         assert_eq!(st.messages.len(), 1);
         assert_eq!(st.events.len(), 2); // seed + chat
         assert!(st.ledger.books_balance());
+    }
+
+    #[test]
+    fn url_validation_and_extraction() {
+        assert!(validate_public_url("https://en.wikipedia.org/wiki/Hawaii").is_ok());
+        assert!(validate_public_url("http://127.0.0.1/admin").is_err());
+        assert!(validate_public_url("https://10.0.0.5/").is_err());
+        assert!(validate_public_url("file:///etc/passwd").is_err());
+        assert!(validate_public_url("https://user:pass@example.com/").is_err());
+        assert!(validate_public_url("https://example.com:8443/").is_err());
+        let text = extract_text("<html><head><style>x{}</style><script>evil()</script></head><body><h1>Hawaii</h1><p>Islands &amp; ocean.</p></body></html>");
+        assert_eq!(text, "hawaii islands & ocean.");
     }
 
     #[test]

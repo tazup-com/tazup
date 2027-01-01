@@ -18,6 +18,11 @@ button{padding:.6rem 1rem;font-size:1rem;cursor:pointer}
 <input id="text" placeholder="say something it can learn from…" maxlength="2000" required>
 <button type="submit">Send (public)</button>
 </form>
+<form id="learn-form">
+<input id="url" type="url" placeholder="paste a link for it to learn from… e.g. https://en.wikipedia.org/wiki/Hawaii" style="flex:1;min-width:14rem">
+<button type="submit" id="learn-btn">Teach it this link (public)</button>
+</form>
+<p class="note" id="learn-status"></p>
 <p class="note" id="status"></p>
 <script>
 const API="https://api.tazup.com";
@@ -37,6 +42,20 @@ document.getElementById("chat-form").addEventListener("submit",async ev=>{
  const t=document.getElementById("text");const text=t.value.trim();if(!text)return;t.value="";
  await fetch(API+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({author,text})});
  refresh();
+});
+document.getElementById("learn-form").addEventListener("submit",async ev=>{
+ ev.preventDefault();
+ const author=document.getElementById("author").value.trim()||"anonymous";
+ const u=document.getElementById("url");const url=u.value.trim();if(!url)return;
+ const btn=document.getElementById("learn-btn"),st=document.getElementById("learn-status");
+ btn.disabled=true;st.textContent="Reading "+url+" …";
+ try{
+  const r=await fetch(API+"/learn-url",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({author,url})});
+  const d=await r.json();
+  st.textContent=r.ok?("Learned from "+d.chars_learned.toLocaleString()+" characters."+" Now chat with it below."):("Could not learn from that link: "+(d.error||r.status));
+  if(r.ok)u.value="";
+ }catch(e){st.textContent="Could not reach the API.";}
+ btn.disabled=false;refresh();
 });
 refresh();setInterval(refresh,5000);
 </script></body></html>
