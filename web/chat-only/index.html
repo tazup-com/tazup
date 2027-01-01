@@ -33,7 +33,7 @@ async function refresh(){
   document.getElementById("messages").innerHTML=m.messages.map(x=>
    `<div class="msg"><span class="author">${esc(x.author)}</span> ${esc(x.text)}<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div></div>`).join("")
    ||"<p>No public conversations yet. Be the first teacher.</p>";
-  document.getElementById("status").textContent=`characters learned: ${s.total_chars_learned.toLocaleString()} · contexts: ${s.contexts.toLocaleString()} · messages: ${s.messages}`;
+  document.getElementById("status").textContent=`characters learned: ${s.total_chars_learned.toLocaleString()} · contexts: ${s.contexts.toLocaleString()} · messages: ${s.messages} · nodes provisioned: ${s.nodes} · test credits issued: ${(s.total_issued_micro/1e6).toFixed(2)} · books balance: ${s.books_balance?'yes':'NO'}`;
  }catch(e){document.getElementById("messages").textContent="Waking up… (API not reachable yet)";}
 }
 document.getElementById("chat-form").addEventListener("submit",async ev=>{
