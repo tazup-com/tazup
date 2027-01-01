@@ -130,6 +130,15 @@ Single next thing: tonight's review and the founding push. Most important open d
 
 ## Setup to-do (later)
 
+- [ ] DEFERRED by founder (December 31, 2026): trust-weighted learning +
+  author identity. For now everyone teaches at full strength (family-only
+  in practice; rate limits + public log remain). Revisit before any
+  promotion / inviting strangers — gate stands, timing deferred.
+- [ ] DEFERRED by founder (December 31, 2026): node real work (resource
+  budgets incl. SSD/network metering, owner ledger, verified jobs).
+  Nodes heartbeat + test credits only for now. Revisit before outside
+  providers / when home PC fleet starts (January 12, 2027).
+
 - [ ] Cloud access (decided December 31, 2026): use the founder's existing personal Azure/OCI accounts for now (already set up; OCI $300 credits expire January 11, 2027). Revisit fresh Tazup cloud accounts later for cleaner founder-credit tracking and capture-resistance. Aliases: keep github@tazup.com for GitHub; add microsoft@tazup.com as the future Azure/Microsoft login alias and oci@tazup.com for Oracle — one alias per service, not renamed (aliases cannot be renamed, only added/removed).
 - [ ] Free-first rule (founder, December 31, 2026): use free services as much as possible before touching paid — including before spending the OCI $300 trial credits. Founder can also sign in to AWS and GCP to use their free services. Paid spend only after free options are exhausted for a given need, inside the $100/month cap, tracked as founder credits.
 - [ ] GCP: sign up under guardian@tazup.com (project inside the tazup.com organization), but HOLD OFF activating the $300/90-day trial until needed — the clock starts at signup. Sequence credits: OCI trial expires ~January 9–10, 2027; GCP trial is the next reservoir after that or when burst capacity is actually needed. Add google@tazup.com alias for notifications at signup.
