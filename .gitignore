@@ -1,0 +1,33 @@
+# Secrets — never commit these. Public repo, private keys, always.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+credentials*
+secrets/
+id_rsa*
+id_ed25519*
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / TypeScript
+node_modules/
+dist/
+.next/
+out/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local data and logs
+*.log
+*.sqlite
+*.db
+data/
