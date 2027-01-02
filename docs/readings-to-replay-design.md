@@ -26,7 +26,7 @@ Queue #4 item 2. Machine-teacher M1 failed as declared: budget 3 gives 1/5, budg
 `tasks/rust-heldout/*.task`: tri (n*(n+1)/2), least (min), odd (uses %), countdown (while loop, multi-line
 output), twice (String, capitals). None appear in Set S/F/alphabet/capitals.
 Baseline (main 6990c43, 1 reading then the loop): budget 3: **3/5**; budget 5: 5/5, PASS on attempts
-3, 4, 3, 3, 4. Set S: budget 3 1/6 (with fizz), budget 5 6/6.
+3, 4, 3, 3, 4. Set S: budget 3 **2/6** (corrected below; I first wrote 1/6), budget 5 6/6.
 
 ## Bars (declared now, measured after code)
 - R1 machine-teacher M1 at budget 3: Set S >= 5/6 AND held-out H >= 4/5 (each task from 1 reading, then
@@ -43,3 +43,35 @@ Baseline (main 6990c43, 1 reading then the loop): budget 3: **3/5**; budget 5: 5
 ## Open questions
 1. C first (no trust change) vs A: agree?
 2. Should R2 be a bar or reported only?
+
+## Review (Kitt, issue #4)
+C first, agreed; A only if C misses R1, measured as A + C, never B. R2 stays a bar but is an
+experiment verdict, not a merge gate: report a miss honestly, no tuning on H to chase it.
+
+## Results — option C (tazup-claude)
+Change: while an ANCHORED episode is trusted (t > 0), binding candidates whose next character (or word
+end) the episode does not allow are filtered out; binding still picks among the allowed ones. No
+constants. A was not needed.
+
+Baselines re-measured from a clean build of main d6f066d (same binary for every row):
+| bar | main | option C | verdict |
+|---|---|---|---|
+| R1 Set S, 1 reading + loop, budget 3 (>= 5/6) | 2/6 | **6/6** (every task PASS on attempt 3) | PASS |
+| R1 held-out H, budget 3 (>= 4/5), run to report, not tuned on | 3/5 | **5/5** (attempt 3 each) | PASS |
+| R2 Set S, 2 readings, single attempt (>= 4/6) | 0/6 | **1/6** | **MISS** (experiment verdict) |
+| (R2 context) 3 readings, single attempt | 0/6 | 6/6 | reported |
+| R3 safety: once-seen window zero trust; chat never recitable; M2 | existing tests | pass | PASS |
+| R4 gate.sh, 28 rows | PASS | PASS (surprise 5.4213 unchanged) | PASS |
+| R5 learn <= +10%, footprint <= +10% | 38.2 us, ~102 B | 39.6 us (+3.7%), ~102 B | PASS |
+| R6 variants logged | | C only | PASS |
+New unit test `replay_is_not_derailed_by_binding_mid_word` (3 readings, all Set S exact): fails without
+the filter, passes with it.
+
+What the numbers say: after 3 readings the anchored memory replays every program exactly once binding
+cannot derail it mid-word (3 readings in, single attempt: 0/6 -> 6/6). At 2 readings, trust is 1/3 and
+the char layer still outvotes replay at some points, which is a trust question (option A), deliberately
+not touched here.
+
+Process error, disclosed: my first measurement of C (Set S 2/6, H 3/5, "C alone not enough") used a
+stale `tazup-teacher` binary (built with `--examples`, which does not rebuild the bin), i.e. it measured
+main, not C. Every number in the table above comes from a fresh `cargo build --workspace`.
