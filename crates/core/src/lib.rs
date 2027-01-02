@@ -810,6 +810,16 @@ impl HybridModel {
                     ca.cmp(&cb)
                 });
                 cues.truncate(4);
+                // Slot cue: the content word right before the gap selects the
+                // role ("live in _" -> place, "like _" -> thing). Position, not
+                // vocabulary: always consulted, however frequent it is.
+                let slot: Option<&String> = self.recent.iter().rev()
+                    .find(|(_, pos)| *pos == self.token_pos - 1)
+                    .map(|(w, _)| w)
+                    .filter(|w| self.assoc_dir.contains_key(*w));
+                if let Some(sw) = slot {
+                    if !cues.iter().any(|(c, _)| *c == sw) { cues.push((sw, self.token_pos - 1)); }
+                }
                 let rarest = cues.first().map(|c| c.0.as_str());
                 for (cue, cue_pos) in cues {
                     if let Some(outs) = self.assoc.get(cue) {
@@ -1168,6 +1178,30 @@ mod hybrid_tests {
         let prog = "fn greet() {\n    println!(\"good morning\");\n}\n\n";
         for _ in 0..5 { m.learn("teacher", prog); }
         assert_eq!(m.complete("fn greet() {\n    println!(\"good", 40), " morning\");\n}");
+    }
+
+    #[test]
+    fn slot_cue_selects_the_role() {
+        // The word before the gap picks the slot: "live in _" -> place,
+        // not the thing the same name is also bound to. 10 facts, harness
+        // protocol (seed + interleaved dense text). Baseline: place 0/10.
+        let facts = [("bram","sundials","bergen"),("celia","accordions","paris"),("dario","lighthouses","naples"),
+            ("esme","tidepools","cornwall"),("finn","embroidery","dublin"),("greta","falconry","salzburg"),
+            ("hamid","cartography","cairo"),("iris","stargazing","reykjavik"),("jonas","origami","kyoto"),("kira","pottery","santafe")];
+        let mut m = HybridModel::new();
+        m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
+            tazup is a movement to raise an ai on devices people provision, \
+            for the benefit of all life. talk to me and watch me learn. ");
+        let dense = "the history of the island spans many centuries. traders arrived by ship \
+            and built harbors along the coast. mountains rise in the interior and rivers \
+            run to the sea. people farm the valleys and fish the waters. ";
+        for (i, (n, t, p)) in facts.iter().enumerate() {
+            m.learn("chat", &format!("{n} my name is {n} and i like {t} and i live in {p}. "));
+            if i % 4 == 3 { m.learn("url", dense); }
+        }
+        let place = facts.iter().filter(|(n, _, p)| fw(&m.generate(&format!("my name is {n} and i live in "), 40)) == Some(*p)).count();
+        let thing = facts.iter().filter(|(n, t, _)| fw(&m.generate(&format!("my name is {n} and i like "), 40)) == Some(*t)).count();
+        assert!(place >= 9 && thing >= 9, "place {place}/10 thing {thing}/10");
     }
 
     #[test]
