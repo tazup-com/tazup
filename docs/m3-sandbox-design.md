@@ -84,3 +84,6 @@ Any setup error exits 125 without running the program. On non-Linux the binary r
   before the live/API teacher ruling can be lifted. That decision is yours and Matt's.
 - Out of scope: kernel exploits, CPU/RAM limits inside the jail (see the budgets slice; a cgroup
   is the real boundary), and seccomp syscall filtering (a later hardening slice if wanted).
+- Caught by my own clean-clone gate before the PR: adding the `tazup-jail` binary made
+  `cargo run -p tazup-teacher` ambiguous, so the three teacher rows printed nothing. Fixed with
+  `default-run = "tazup-teacher"`.
