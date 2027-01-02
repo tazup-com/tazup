@@ -74,3 +74,43 @@ Bars (all in one run):
   20/20/0/20/20/0/13/20/5/10, preschool 6/6, retention W2 3/4 W3 8/10
   hello-after 5/5, unit tests pass, held-out surprise <= 5.4350, no literals.
 Tuning happens on Set R only; Set F is run to report, not to tune.
+
+## Results — 2027-01-01, episodic sequence memory (tazup-claude)
+
+Mechanism: hashed exact contexts of length 4/6/8/12/16/24 -> next-symbol counts,
+learned online in char_step. Longest seen context gives distribution d and trust
+t = (n_top - 1)/(n_total + 1) x L/24: only repeated, deterministic, long episodes
+count; a once-seen context has t = 0. Sequence side p_char = (1-t) p_layer + t d;
+binding gate g *= (1 - t), so binding still picks which word except during
+long exact replay. No word lists; everything is counts and lengths.
+
+| bar | baseline 33c0e4f | patched | verdict |
+|---|---|---|---|
+| F1 fresh exact >= 8/10 | 0/10 | 8/10 | PASS |
+| R1 Set R (reported; tuned on) | 3/10 | 8/10 | (PASS vs old bar) |
+| R2 rustc hello world | PASS | PASS | PASS |
+| N1 hello_world | 20/20 | 20/20 | PASS |
+| N1 brain_quality (no drops) | 20/20/0/20/20/0/13/20/5/10 | identical | PASS |
+| N1 preschool >= 6/6 | 6/6 | 5/6 | **FAIL** |
+| N1 retention W2 3/4, W3 8/10, hello-after 5/5 | | identical | PASS |
+| N1 unit tests | 10/10 | 11/11 (+1) | PASS |
+| N2 surprise <= 5.4350 | 5.3850 | 5.3891 | PASS |
+| N3 no literals | | clean | PASS |
+
+Preschool FAIL, analysed: the lost item is "what does matt like". Both baseline and
+patch answer "my name." first; baseline scored only because contains-scoring found
+"halo" later in its ramble. Scored on first two words, baseline = patch = 4/6. The
+patch's ramble now recites the 30x-repeated dirty chatter: repeated text becomes
+recitable. That is the real side effect and bears on "dirty history remains".
+
+Tuning trail on Set R (all disclosed): trust n_top/(n+1) recited one-shot facts
+(qa-name 0/20); (n_top-1)/(n+1) still overrode binding (qa-name 1/20); moving replay
+inside the sequence side restored QA but code fell to 5/10; length-scaled deference
+gave 8/10 but paraphrase 4/20; single length-scaled trust for both -> this result.
+Set F was run after each step for reporting (disclosed: seen, not tuned on).
+
+Cost: ~2.1 new contexts/char on varied text (~150 B/char), learn ~25 us/char.
+Fine at preschool scale; ~1.5 GB per 10M chars of chat. Follow-up: a first-sighting
+filter, since once-seen contexts carry zero trust anyway.
+Remaining Set F misses: "let y" (single-letter word after a shared 16-char context)
+and "fn square" (9-char prompt, only shared short contexts).
