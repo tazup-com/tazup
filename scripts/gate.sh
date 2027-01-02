@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Post-merge / pre-gate check: every headline harness against its declared bar.
+# Exits non-zero on any regression. Run from the repo root on a clean checkout:
+#   scripts/gate.sh
+# Bars come from docs/*-tests.md; raising a bar is a reviewed change to this file.
+set -u
+cd "$(dirname "$0")/.."
+fail=0
+row() { # name, got, op, want
+  local ok=0
+  case "$3" in
+    ge) awk -v g="$2" -v w="$4" 'BEGIN{exit !(g+0 >= w+0)}' && ok=1 ;;
+    le) awk -v g="$2" -v w="$4" 'BEGIN{exit !(g+0 <= w+0)}' && ok=1 ;;
+    eq) [ "$2" = "$4" ] && ok=1 ;;
+  esac
+  if [ $ok = 1 ]; then printf "PASS  %-34s %8s  (%s %s)\n" "$1" "$2" "$3" "$4"
+  else printf "FAIL  %-34s %8s  (%s %s)\n" "$1" "$2" "$3" "$4"; fail=1; fi
+}
+ex() { cargo run -q --release -p "$1" --example "$2" 2>/dev/null; }
+num() { grep -oE "$1" | head -1 | grep -oE '[0-9.]+$'; }
+
+echo "== building"
+cargo build -q --release --workspace --examples 2>&1 | grep -E "^error" && { echo "FAIL build"; exit 1; }
+
+t=$(cargo test -q --release --workspace 2>&1 | grep -E "^test result")
+row "workspace tests failed" "$(echo "$t" | awk '{f+=$6} END{print f+0}')" eq 0
+
+o=$(ex tazup-core hello_world);         row "hello_world" "$(echo "$o" | num 'SCORE [0-9]+')" ge 15
+for h in brain_quality brain_quality_fresh; do
+  o=$(ex tazup-core $h)
+  row "$h bars passing" "$(echo "$o" | grep -c ' PASS$')" ge 10
+done
+o=$(ex tazup-core cue_gating | grep WORST)
+for p in "who am i" "tell me my name" "do you know my name" "what is my name" "thing-is-what" "person-called"; do
+  row "cue_gating worst: $p" "$(echo "$o" | grep -oE "$p=[0-9]+" | grep -oE '[0-9]+$')" ge 18
+done
+o=$(ex tazup-core preschool);           row "preschool (first-answer)" "$(echo "$o" | num 'preschool [0-9]+')" ge 4
+o=$(ex tazup-core retention)
+row "retention W2 flips" "$(echo "$o" | num 'W2 flips [0-9]+')" ge 3
+row "retention W3 retained" "$(echo "$o" | num 'W3 retained [0-9]+')" ge 8
+row "retention hello-after" "$(echo "$o" | num 'hello-after [0-9]+')" ge 5
+o=$(ex tazup-core rust_small)
+row "rust_small S-exact" "$(echo "$o" | num 'S-exact [0-9]+')" ge 8
+row "rust_small S-rustc" "$(echo "$o" | num 'S-rustc [0-9]+')" ge 4
+row "rust_small F-shared" "$(echo "$o" | num 'shared-brain [0-9]+')" ge 8
+o=$(ex tazup-core rust_fresh);          row "rust_fresh" "$(echo "$o" | num 'fresh exact [0-9]+')" ge 8
+o=$(ex tazup-core rust_completion)
+row "rust_completion" "$(echo "$o" | num 'exact [0-9]+')" ge 8
+row "rustc hello world" "$(echo "$o" | grep -c 'rustc: compiled.*PASS')" eq 1
+row "held-out surprise (bits/char)" "$(echo "$o" | num 'surprise held-out english: [0-9.]+')" le 5.4422
+o=$(cargo run -q --release -p tazup-teacher -- local tasks/rust 1 5 2>&1 >/dev/null | tail -1)
+row "teacher local budget 5" "$(echo "$o" | num 'summary: [0-9]+')" ge 5
+
+echo "== $( [ $fail = 0 ] && echo 'GATE PASS' || echo 'GATE FAIL' )"
+exit $fail
