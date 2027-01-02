@@ -51,3 +51,11 @@ B4 201 ms; B5 metered 400 vs self 400; B6 refused RAM > provision, CPU > 25% x w
 Gate: new row "agent budget bars B1-B6" (33 rows), clean clone GATE PASS. Zero deps added.
 No measured score changes, so docs/scores.json is unchanged (published-scores row still passes).
 Linux-only by design (/proc); on other OSes run-unit would need its own meter, not in this slice.
+
+## Correction (post-merge, 2027-01-02)
+The B3 bar ("below 4 MB + one poll's writes") is unchanged, but its translation to a number was wrong:
+strict `< 6 MB` ignored (a) a sample landing exactly on the budget, which is not over it, so the stop
+comes one poll later at exactly budget + one poll, and (b) filesystem metadata blocks that also count
+in write_bytes. Post-merge fresh-clone gate on d8d66fa failed that row 5 of 6 runs. 100 runs of the
+unit: 8 stopped at ~4.0 MB, 90 at 6.00-6.01 MB, max 6,303,744 bytes. The test bound is now
+4 MB + 2 MB + 64 KB metadata allowance. Stress: 60 parallel + 20 serial runs of the budgets suite.
