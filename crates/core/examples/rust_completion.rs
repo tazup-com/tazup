@@ -43,7 +43,7 @@ fn main() {
     let mut hello_out = String::new();
     for (pi, prefix) in cuts() {
         let expect = &PROGS[pi][prefix.len()..];
-        let out = m.generate(prefix, expect.len() + 8);
+        let out = m.complete(prefix, expect.len() + 8);
         let ok = out.starts_with(expect.trim_end());
         if ok { exact += 1; }
         if pi == 0 && prefix.ends_with("world") { hello_out = format!("{prefix}{out}"); }
