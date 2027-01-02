@@ -30,3 +30,14 @@ Bars, all in one run:
   hello-after 5/5; workspace tests pass (full run before the PR; branch rebased on main).
 - N2 held-out surprise <= 5.4422 (5.3922 + 0.05). N3 no word/cue literals; no new tuned constants
   (any constant must be justified from first principles in the PR, or it fails N3).
+
+## Work log (not a result yet; no PR)
+- v1 remove the single-rarest-cue gate (any cue's support admits a candidate): matrix worst 19/20 on
+  every phrasing except person-called 20/20 (G1 PASS); brain_quality + fresh 10/10 bars, paraphrase
+  20/20 (G2 PASS); every N-harness identical. FAILS G3: hybrid_hello_world paraphrase 20/40:
+  "the person who likes {thing} is called " -> "benefit" (in that protocol "the" occurs once, in the
+  seed's "the benefit", and its adjacent-successor PMI dominates).
+- v2 v1 + "comes right after" (directional) evidence only for the cue right before the gap: worse.
+  person-called 0/20 in the matrix, retention W2 1/3. Dropped.
+- Next: small-count PMI bias (a once-seen adjacent pair gets extreme PMI); look for a parameter-free
+  correction.
