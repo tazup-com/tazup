@@ -31,6 +31,10 @@ row "workspace test suites run" "$(echo "$t" | grep -c 'test result' | awk '$1>0
 row "workspace tests failed" "$( [ -n "$t" ] && echo "$t" | awk '{f+=$6} END{print f+0}')" eq 0
 b=$(cargo test -q --release -p tazup-agent --test budgets -- --test-threads=1 2>&1 | grep -oE "[0-9]+ passed" | grep -oE "[0-9]+")
 row "agent budget bars B1-B6 (docs/node-budgets-design.md)" "$b" ge 6
+m3=$(cargo test -q --release -p tazup-teacher --test sandbox 2>&1 | grep -oE "[0-9]+ passed" | grep -oE "[0-9]+")
+row "M3 sandbox bars S1-S6 (docs/m3-sandbox-design.md)" "$m3" ge 6
+m3o=$(TAZUP_SANDBOX_WRAPPER="$PWD/target/release/tazup-jail" cargo test -q --release -p tazup-teacher --lib m3_sandbox -- --ignored 2>&1 | grep -oE "[0-9]+ passed" | grep -oE "[0-9]+")
+row "M3 S7: m3_sandbox_network_and_files via tazup-jail" "$m3o" eq 1
 
 o=$(ex tazup-core hello_world);         row "hello_world" "$(echo "$o" | num 'SCORE [0-9]+')" ge 15
 S[hello_world]="$(echo "$o" | grep -oE 'SCORE [0-9]+/[0-9]+' | grep -oE '[0-9]+/[0-9]+')"

@@ -40,3 +40,47 @@ To be chosen after these bars are on the branch. Candidates: Linux namespaces se
 binary (user, mount, net and pid namespaces via the libc that std already links, with no crates),
 or bubblewrap where it is installed. The contributor sandbox has no bwrap, but `unshare -Urn`
 works, so a namespace-based wrapper can be proven here, and the same binary runs on the host.
+
+## Mechanism (chosen after the bars were committed in 3908c0b)
+`crates/teacher/src/bin/tazup-jail.rs`: std-only, about 170 lines, with libc calls declared via
+`extern "C"` and no crates. The scratch dir is the current directory, which `verify` sets to the
+attempt dir. Steps:
+1. unshare(user | mount | net | pid).
+2. Map the caller to uid/gid 1000 inside, never 0: a root-mapped program keeps full capabilities in
+   its user namespace and could simply remount / read-write. Mapping to 1000 makes execve clear
+   every capability. The capability bounding set is emptied as well, along with no_new_privs.
+3. Make the mount tree private, bind the scratch dir onto itself, then remount every other mount
+   read-only, keeping the locked nosuid/nodev/noexec/atime flags. A failure on a reachable mount
+   fails closed.
+4. The program runs as pid 1 of the new pid namespace, with a fresh read-only /proc (host
+   processes invisible) and PDEATHSIG=SIGKILL. When it exits, or the timeout kills the wrapper, the
+   kernel kills everything left in the namespace.
+5. The new net namespace has only a down loopback.
+
+Any setup error exits 125 without running the program. On non-Linux the binary refuses to run.
+
+`verify` now also compiles inside the wrapper when one is set, because the source is untrusted
+(Kitt's "compile+run inside"). With no wrapper, behaviour is unchanged.
+
+## Results
+- S1–S6: `crates/teacher/tests/sandbox.rs`, 6/6 PASS.
+- S7: `m3_sandbox_network_and_files` passes with TAZUP_SANDBOX_WRAPPER=tazup-jail.
+- S8: 50/50 consecutive runs of the sandbox suite PASS, with no surviving `sleep` on the host afterwards.
+- The tests can fail: with a pass-through wrapper (`env`) in place of the jail, S1, S2 and S5 fail
+  and the escape markers land in /tmp and $HOME. S5 first passed without the jail, because an
+  orphan holding the stdout pipe made verify wait out the `sleep`. The children's output is now
+  redirected, so S5 truly checks for survivors. This was caught before the PR.
+- Inside the jail by hand: uid 1000, CapEff/CapBnd 0, /proc lists only the jail's own pids,
+  `mount -o remount,rw /` is denied, and writes to /tmp, /root and /dev/shm are read-only.
+  rustc hello world compiles in about 0.1 s.
+
+## Host notes for Kitt (no live change from this PR)
+- Needs unprivileged user namespaces on the host (`unshare -Urn true` must succeed). If it
+  doesn't, the jail exits 125 and the teacher records REFUSED/FAIL, never an unsandboxed run.
+- Run the teacher as a dedicated unprivileged user. Inside the jail that user is uid 1000 and can
+  read what that user can read (toolchain, /etc). Keep secrets unreadable by that user: the jail
+  stops writes and network, so it prevents leaking a secret but not reading one.
+- The production M3 check is `scripts/gate.sh` on the host: the two M3 rows must PASS there
+  before the live/API teacher ruling can be lifted. That decision is yours and Matt's.
+- Out of scope: kernel exploits, CPU/RAM limits inside the jail (see the budgets slice; a cgroup
+  is the real boundary), and seccomp syscall filtering (a later hardening slice if wanted).
