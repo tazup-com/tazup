@@ -114,3 +114,40 @@ Fine at preschool scale; ~1.5 GB per 10M chars of chat. Follow-up: a first-sight
 filter, since once-seen contexts carry zero trust anyway.
 Remaining Set F misses: "let y" (single-letter word after a shared 16-char context)
 and "fn square" (9-char prompt, only shared short contexts).
+
+## Results — 2027-01-01, lesson-only episodic trust + first-sighting filter (HOLD follow-up)
+
+Kitt ruling + Matt approval: HOLD; mechanism accepted. Changes:
+1. Preschool scored first-answer (own commit 589630a): expected word must be in the
+   reply's first clause. Re-measured: main 33c0e4f 4/6, PR #2 head 4/6. Bar >= 4/6.
+2. Episodic memory learns only from configured lesson sources
+   (`set_episodic_sources`, default "teacher"). Chat, quizzes, URLs still teach the
+   char and binding layers; they can no longer become recitable.
+3. First-sighting filter: fixed 4 MiB bitset over hashed (context, next); an entry
+   is created on the second sighting at count 2 (no counts lost; false positive =
+   one early entry at trust <= 1/3). Allocated on first lesson only.
+4. Memory and filter shared copy-on-write (Arc), so generate()'s clone no longer
+   copies them.
+
+| bar | baseline | patched | verdict |
+|---|---|---|---|
+| F1 fresh exact >= 8/10 | 0/10 | 8/10 | PASS |
+| R1 Set R | 3/10 | 8/10 | (reported) |
+| R2 rustc hello world | PASS | PASS | PASS |
+| hello_world | 20/20 | 20/20 | PASS |
+| brain_quality, no drops | 20/20/0/20/20/0/13/20/5/10 | identical | PASS |
+| preschool (first-answer) >= 4/6 | 4/6 | 4/6, replies byte-identical to baseline | PASS |
+| retention W2 3/4, W3 8/10, hello-after 5/5 | | identical | PASS |
+| unit tests | | 11/11 (chat-not-recitable asserted) | PASS |
+| surprise <= 5.4350 | 5.3850 | 5.3891 | PASS |
+| no literals | | clean (one default source label, configurable) | PASS |
+
+Footprint (`cargo run --release -p tazup-core --example footprint`, 82k-char varied text):
+chat x2: 0 contexts, 0 B. Lesson x1: 0.33 ctx/char (~21 B/char). Lesson x2: 1.09 ctx/char
+(~70 B/char), vs 2.13 ctx/char (~136 B/char) before. Plus 4 MiB fixed filter once any
+lesson is learned. Learn ~25 us/char; generate ~7 ms/reply.
+Filter saturation: 6 inserts/char -> false positives rise past ~5M lesson chars; at
+that scale resize or age the filter (not needed in preschool).
+
+Live impact, for Matt: the API learns under "chat"/"chat-replay"/"url:", so live chat
+gets no replay until a lesson path (source "teacher") exists, e.g. the code curriculum.
