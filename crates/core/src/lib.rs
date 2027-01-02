@@ -1243,10 +1243,25 @@ mod hybrid_tests {
             assert_eq!(fw(&m.generate(&format!("{n} where do i live"), 40)), Some(p));
             assert_eq!(fw(&m.generate(&format!("{n} what do i like"), 40)), Some(t));
         }
-        // Continuing a prefix must not skip the predictable successor.
-        let prog = "fn greet() {\n    println!(\"good morning\");\n}\n\n";
-        for _ in 0..5 { m.learn("teacher", prog); }
-        assert_eq!(m.complete("fn greet", 60), "() {\n    println!(\"good morning\");\n}");
+        // Continuing a prefix must not skip the predictable successor
+        // ("greet" -> "println"): without the answering gate this emitted
+        // "() {\n    good morning..." (Set F protocol, verified to fail).
+        let progs = [
+            "fn main() {\n    let y = 7 * 6;\n    println!(\"{}\", y);\n}\n",
+            "fn square(n: u32) -> u32 {\n    n * n\n}\n",
+            "fn main() {\n    let mut total = 0;\n    total += 5;\n    println!(\"{}\", total);\n}\n",
+            "fn greet() {\n    println!(\"good morning\");\n}\n",
+            "fn main() {\n    if 4 > 2 {\n        println!(\"yes\");\n    }\n}\n",
+        ];
+        let mut c = HybridModel::new();
+        c.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
+        for round in 0..5 {
+            for (i, p) in progs.iter().enumerate() {
+                c.learn("teacher", &format!("{p}\n"));
+                if (round + i) % 2 == 0 { c.learn("teacher", "this is an apple. an apple is a fruit. "); }
+            }
+        }
+        assert_eq!(c.complete("fn greet", 60), "() {\n    println!(\"good morning\");\n}");
     }
 
     #[test]
