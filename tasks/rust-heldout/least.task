@@ -1,0 +1,13 @@
+prefix fn least
+expect 2\n
+---
+fn least(a: i32, b: i32) -> i32 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+fn main() {
+    println!("{}", least(7, 2));
+}

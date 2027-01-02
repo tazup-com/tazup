@@ -1,0 +1,13 @@
+prefix fn countdown
+expect 3\n2\n1\n
+---
+fn countdown(n: u32) {
+    let mut i = n;
+    while i > 0 {
+        println!("{}", i);
+        i -= 1;
+    }
+}
+fn main() {
+    countdown(3);
+}
