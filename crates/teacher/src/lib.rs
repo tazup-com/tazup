@@ -411,6 +411,19 @@ mod tests {
     }
 
     #[test]
+    fn replay_is_not_derailed_by_binding_mid_word() {
+        // 3 readings of all Set S programs, one attempt each: binding used to turn
+        // "fn max(a: i32, b" into "buzz"; the compatibility filter keeps replay exact.
+        let tasks = load_tasks(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tasks/rust"))).unwrap();
+        let mut s = InProcess::new(HybridModel::new());
+        for _ in 0..3 { for t in &tasks { s.reread_reference(t.reference.as_ref().unwrap()); } }
+        for t in &tasks {
+            let r = t.reference.as_ref().unwrap();
+            assert_eq!(format!("{}{}\n", t.prefix, s.attempt(&t.prefix, r.len() + 16)), *r, "{}", t.name);
+        }
+    }
+
+    #[test]
     fn m1_learning_by_verification() {
         // Declared bar: budget 3 -> >= 4/5. Measured: budget 3 gives 1/5, budget 5 gives 5/5
         // (docs/machine-teacher-design.md, results). This test pins the measured behaviour.

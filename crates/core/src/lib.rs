@@ -724,6 +724,11 @@ impl HybridModel {
     /// Longest previously seen context's next-symbol distribution and its
     /// confidence (n_top-1)/(n_total+1): only *repeated*, deterministic
     /// sequences are trusted; a once-seen context carries zero weight.
+    /// Whether the current episodic match is the episode-anchored one (whole episode so far).
+    fn anchored_match(&self) -> bool {
+        self.epi_anchor_len > 0 && self.epi.contains_key(&self.epi_anchor)
+    }
+
     fn episodic(&self) -> Option<([f64; VOCAB], f64, usize)> {
         // Episode-anchored match first: the whole episode so far equals a
         // taught episode's beginning. It identifies the episode however
@@ -862,6 +867,13 @@ impl HybridModel {
         // dominates; short common fragments (" my name " in a question)
         // barely move anything.
         let defer = epi.as_ref().map_or(0.0, |e| e.1 * e.2 as f64 / EPI_MAX as f64);
+        // Compatibility filter: while an ANCHORED episode (the whole episode so far matches a taught
+        // one) is trusted, binding may only propose continuations that episode allows. Replay
+        // constrains; binding still chooses which allowed word.
+        let compat: Option<[f64; VOCAB]> = match (&epi, self.anchored_match()) {
+            (Some((d, t, _)), true) if *t > 0.0 => Some(*d),
+            _ => None,
+        };
         let p_char = match epi {
             Some((d, _, _)) => {
                 let w = defer;
@@ -989,6 +1001,14 @@ impl HybridModel {
             .iter()
             .flatten()
             .filter(|(w, _)| w.starts_with(&self.partial))
+            .filter(|(w, _)| match &compat {
+                None => true,
+                Some(d) => if w.len() == self.partial.len() {
+                    (0..VOCAB).any(|i| !is_word_char(idx_char(i)) && d[i] > 0.0)
+                } else {
+                    d[char_idx(w.as_bytes()[self.partial.len()] as char).unwrap_or(0)] > 0.0
+                },
+            })
             .map(|(w, a)| (w.as_str(), *a))
             .collect();
         if candidates.is_empty() { return p_char; }
