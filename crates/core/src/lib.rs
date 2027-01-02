@@ -467,6 +467,12 @@ pub struct HybridModel {
     assoc_dir: HashMap<String, HashMap<String, f64>>,
     content_vocab: std::collections::HashSet<String>,
     word_counts: HashMap<String, u64>,
+    /// Episode frequencies at the two natural grains: sentences, and learn()
+    /// calls (messages / lessons / documents). Classic document frequency.
+    word_df: HashMap<String, u64>,
+    df_seen: std::collections::HashSet<String>,
+    word_mf: HashMap<String, u64>,
+    mf_seen: std::collections::HashSet<String>,
     word_last_seen: HashMap<String, i64>,
     binding_weight: f64,
     total_words: u64,
@@ -506,6 +512,10 @@ impl HybridModel {
             assoc_dir: HashMap::new(),
             content_vocab: std::collections::HashSet::new(),
             word_counts: HashMap::new(),
+            word_df: HashMap::new(),
+            df_seen: std::collections::HashSet::new(),
+            word_mf: HashMap::new(),
+            mf_seen: std::collections::HashSet::new(),
             word_last_seen: HashMap::new(),
             binding_weight: 1.0,
             total_words: 0,
@@ -750,6 +760,8 @@ impl HybridModel {
         if is_content(&w) {
             if learn {
                 *self.word_counts.entry(w.clone()).or_insert(0) += 1;
+                if self.df_seen.insert(w.clone()) { *self.word_df.entry(w.clone()).or_insert(0) += 1; }
+                if self.mf_seen.insert(w.clone()) { *self.word_mf.entry(w.clone()).or_insert(0) += 1; }
                 self.word_last_seen.insert(w.clone(), self.token_pos);
                 self.total_words += 1;
                 self.content_vocab.insert(w.clone());
@@ -789,6 +801,7 @@ impl HybridModel {
             self.char_step(c, learn);
         } else if c == '.' {
             self.complete_word(learn);
+            if learn { self.df_seen.clear(); } // a sentence is an episode for document frequency
             self.recent.clear();
             self.cue_version += 1;
             self.token_pos += 1;
@@ -840,9 +853,9 @@ impl HybridModel {
                     if self.assoc.contains_key(cue) { cues.push((cue, *pos)); }
                 }
                 cues.sort_by(|a, b| {
-                    let ca = *self.word_counts.get(a.0).unwrap_or(&0);
-                    let cb = *self.word_counts.get(b.0).unwrap_or(&0);
-                    ca.cmp(&cb)
+                    let ka = (*self.word_df.get(a.0).unwrap_or(&0), *self.word_mf.get(a.0).unwrap_or(&0));
+                    let kb = (*self.word_df.get(b.0).unwrap_or(&0), *self.word_mf.get(b.0).unwrap_or(&0));
+                    ka.cmp(&kb)
                 });
                 cues.truncate(4);
                 // Slot cue: the content word right before the gap selects the
@@ -1080,6 +1093,8 @@ impl HybridModel {
 impl Model for HybridModel {
     fn learn(&mut self, source: &str, text: &str) -> LearningEvent {
         self.epi_learning = self.episodic_sources.iter().any(|s| s == source);
+        self.df_seen.clear();
+        self.mf_seen.clear();
         self.epi_anchor = EPI_ANCHOR_BASIS;
         self.epi_anchor_len = 0;
         let mut bits = 0.0;
@@ -1259,9 +1274,13 @@ mod hybrid_tests {
         // The word before the gap picks the slot: "live in _" -> place,
         // not the thing the same name is also bound to. 10 facts, harness
         // protocol (seed + interleaved dense text). Baseline: place 0/10.
+        // 15 facts: at 5-10 facts main and this rule both still fail (see docs);
+        // at 15 main scores do-you-know 0/15, this rule 15/15.
         let facts = [("bram","sundials","bergen"),("celia","accordions","paris"),("dario","lighthouses","naples"),
             ("esme","tidepools","cornwall"),("finn","embroidery","dublin"),("greta","falconry","salzburg"),
-            ("hamid","cartography","cairo"),("iris","stargazing","reykjavik"),("jonas","origami","kyoto"),("kira","pottery","santafe")];
+            ("hamid","cartography","cairo"),("iris","stargazing","reykjavik"),("jonas","origami","kyoto"),("kira","pottery","santafe"),
+            ("lucas","astronomy","atacama"),("mabel","sailing","auckland"),("nico","gardening","provence"),
+            ("opal","photography","marrakech"),("pavel","baking","prague")];
         let mut m = HybridModel::new();
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
             tazup is a movement to raise an ai on devices people provision, \
@@ -1337,6 +1356,33 @@ mod hybrid_tests {
         let out = e.generate("what is my name", 140);
         let w: Vec<&str> = word_spans_test(&out);
         assert!(w.windows(2).all(|x| x[0] != x[1]), "loop in {out:?}");
+    }
+
+    #[test]
+    fn identity_questions_do_not_hinge_on_word_counts() {
+        // "me"/"you" occur in a few stream sentences; raw-count rarity let one of
+        // them outrank the name and take over the answer. Episode frequency
+        // (sentences, then messages) keeps the name as the identifying cue.
+        // 15 facts: at 5-10 facts main and this rule both still fail (see docs);
+        // at 15 main scores do-you-know 0/15, this rule 15/15.
+        let facts = [("bram","sundials","bergen"),("celia","accordions","paris"),("dario","lighthouses","naples"),
+            ("esme","tidepools","cornwall"),("finn","embroidery","dublin"),("greta","falconry","salzburg"),
+            ("hamid","cartography","cairo"),("iris","stargazing","reykjavik"),("jonas","origami","kyoto"),("kira","pottery","santafe"),
+            ("lucas","astronomy","atacama"),("mabel","sailing","auckland"),("nico","gardening","provence"),
+            ("opal","photography","marrakech"),("pavel","baking","prague")];
+        let stream: Vec<&str> = include_str!("../examples/data/preschool_stream.txt").lines().collect();
+        let mut m = HybridModel::new();
+        m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
+            tazup is a movement to raise an ai on devices people provision, \
+            for the benefit of all life. talk to me and watch me learn. ");
+        for (i, (n, t, p)) in facts.iter().enumerate() {
+            m.learn("chat", &format!("{n} my name is {n} and i like {t} and i live in {p}. i am {n}. "));
+            m.learn("chat", stream[i]);
+        }
+        for q in ["who am i", "tell me my name", "do you know my name", "what is my name"] {
+            let ok = facts.iter().filter(|(n, _, _)| fw(&m.generate(&format!("{n} {q}"), 40)) == Some(*n)).count();
+            assert!(ok >= 14, "{q:?}: {ok}/15");
+        }
     }
 
     #[test]

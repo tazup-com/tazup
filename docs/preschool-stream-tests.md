@@ -34,3 +34,37 @@ v3' (gate ranked by episode frequency instead of raw count). Every variant is lo
 Observation: with "me" frequent, "tell me my name" is fixed; "you" now occurs in only 2 stream
 episodes (count 2 < name 3), becomes the rarest cue and breaks "do you know my name". Same mechanism,
 different word: the single-rarest gate is still deciding by coincidence.
+
+## Step 2 results — lane 2b redo (tazup-claude)
+
+Change: keep the single-rarest gate; rank cues by episode frequency at the two natural grains,
+sentences first, then learn() calls (messages/lessons/documents), instead of raw occurrence count.
+Both are counts the brain keeps while reading; no constants, no word lists.
+
+Variants measured under the new protocol (all disclosed):
+| variant | matrix worst (who/tell/do-you/what) | paraphrase (both sets) | unit prompts | retention W2/W3 | verdict |
+|---|---|---|---|---|---|
+| main (raw-count gate) | 19/19/**0**/19 | 14 | 20/20/20/20 | 3/4, 8/10 | baseline |
+| v1 no gate | 19/19/0/19 | 14 | 20 x4 | | G1 fail |
+| v3 no gate + message-frequency genericness | 19/19/0/19 | 14 | 20 x4 | | G1 fail |
+| v3' gate by message frequency | 19/19/19/19 | 20 | 20 x4 | **2/4, 7/10** | N1 fail (an article is one message, so every word in it ties) |
+| v3's gate by sentence frequency | 19/19/0/19 | 14 | 20 x4 | 3/4, 8/10 | G1 fail (you = name = 2 sentences) |
+| **v3'sc gate by (sentence freq, message freq)** | **19/19/19/19** | **20** | **20 x4** | **3/4, 8/10** | **ALL PASS** |
+
+All bars for v3'sc, one run: G1 matrix worst 19/20 everywhere; G2 brain_quality + fresh **10/10 bars**
+(paraphrase 20/20, everything else 20/20, 5/5, 10/10); G3 hybrid_hello_world prompts 20/20 x4;
+N1 hello 20/20, preschool 4/6, retention 3/4 8/10 5/5, rust_small 10/10 + 5/5, rust_fresh 10/10,
+rust_completion 9/10, rustc hello PASS, workspace 32/32 (+1 test, fails on main: do-you-know 0/15);
+N2 surprise 5.3922; N3 no literals/constants. Footprint unchanged (~102 B/char lessons).
+
+**Not fully robust, disclosed.** Scale check (identity questions, who/tell/do-you/what, new protocol):
+| facts | main | v3'sc |
+|---|---|---|
+| 5 | 5/0/0/5 | 5/0/0/5 |
+| 10 | 10/10/0/10 | 10/10/0/10 |
+| 15 | 15/15/0/15 | 15/15/15/15 |
+| 20 | 20/20/0/20 | 20/20/20/20 |
+v3'sc is never worse than main and fixes do-you-know at 15-20 facts. At 5-10 facts both fail the same
+questions: with so little data "me"/"you" are still rarer than the names in every count we keep. The
+declared bars pass, but this is a strict improvement, not a cure; the remaining cure is more episodes
+of everyday language (live teaching), not another counting rule.
