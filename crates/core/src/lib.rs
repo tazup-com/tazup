@@ -274,6 +274,24 @@ const RECENT_BONUS: f64 = 0.0; // swept 0.5/1/2: no preschool gain, kept off
 /// genericness penalty), per user principle 2026-12-31 — behavior
 /// emerges from learning/interaction, not hand-coded word lists.
 /// (len>=2 is orthographic: single letters carry no word identity.)
+/// Orthographic word character (same rule absorb_char uses).
+fn is_word_char(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
+
+/// Byte spans of maximal word-char runs.
+fn word_spans(s: &str) -> Vec<(usize, usize)> {
+    let mut v = Vec::new();
+    let mut start = None;
+    for (i, c) in s.char_indices() {
+        match (is_word_char(c), start) {
+            (true, None) => start = Some(i),
+            (false, Some(st)) => { v.push((st, i)); start = None; }
+            _ => {}
+        }
+    }
+    if let Some(st) = start { v.push((st, s.len())); }
+    v
+}
+
 fn is_content(w: &str) -> bool {
     w.len() >= 2
 }
@@ -510,6 +528,21 @@ impl HybridModel {
         all
     }
 
+    /// Diagnostics: top-4 char-layer and hybrid predictions after `seed`
+    /// (prefix semantics), plus the partial word in progress.
+    pub fn debug_char(&self, seed: &str) -> (Vec<(char, f64)>, Vec<(char, f64)>, String) {
+        let mut m = self.clone();
+        m.begin_context();
+        for c in seed.chars() { m.absorb_char(c, false); }
+        let top = |d: [f64; VOCAB]| {
+            let mut v: Vec<(char, f64)> = (0..VOCAB).map(|i| (idx_char(i), d[i])).collect();
+            v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            v.truncate(4);
+            v
+        };
+        (top(m.prediction), top(m.distribution()), m.partial.clone())
+    }
+
     pub fn knows_word(&self, w: &str) -> bool {
         self.content_vocab.contains(w)
     }
@@ -737,18 +770,43 @@ impl HybridModel {
         let g = 0.9 * (1.0 - (-max_assoc.exp()).exp()); // gate from penalized score, always in [0,0.9)
         let z: f64 = candidates.iter().map(|c| c.1.exp()).sum();
         let mut p_bind = [0.0f64; VOCAB];
+        // Boundary delegation: the binding layer knows *that* a word
+        // ends, not *how*. A fully typed candidate votes "word ends";
+        // that mass is split over word-ending symbols (anything that is
+        // not a word char — the same orthographic rule absorb_char uses)
+        // in proportion to the char layer's belief. English gets ' ',
+        // code gets '!' '(' ';' — learned, not listed.
+        let mut end_mass = 0.0;
         for (word, assoc) in &candidates {
-            let next = if word.len() == self.partial.len() {
-                ' '
-            } else {
-                word.as_bytes()[self.partial.len()] as char
-            };
+            if word.len() == self.partial.len() {
+                end_mass += assoc.exp() / z;
+                continue;
+            }
+            let next = word.as_bytes()[self.partial.len()] as char;
             let idx = char_idx(next).unwrap_or(0);
             p_bind[idx] += assoc.exp() / z;
         }
+        if end_mass > 0.0 {
+            let bsum: f64 = (0..VOCAB).filter(|&i| !is_word_char(idx_char(i))).map(|i| p_char[i]).sum();
+            for i in (0..VOCAB).filter(|&i| !is_word_char(idx_char(i))) {
+                p_bind[i] += end_mass * if bsum > 0.0 { p_char[i] / bsum } else { 0.0 };
+            }
+        }
         let mut hybrid = [0.0f64; VOCAB];
+        // Word-start gating: at a word start the binding layer knows
+        // *which* word, the char layer knows *whether* a word comes now
+        // (after `println!` it is sure of '(', after "is " of a word).
+        // Binding mass is scaled by the char layer's word-start belief;
+        // non-word symbols keep their char-layer probability. Sums to 1.
+        let w_start = if self.partial.is_empty() {
+            (0..VOCAB).filter(|&i| is_word_char(idx_char(i))).map(|i| p_char[i]).sum::<f64>()
+        } else { 1.0 };
         for i in 0..VOCAB {
-            hybrid[i] = (1.0 - g) * p_char[i] + g * p_bind[i];
+            hybrid[i] = if self.partial.is_empty() && !is_word_char(idx_char(i)) {
+                p_char[i]
+            } else {
+                (1.0 - g) * p_char[i] + g * w_start * p_bind[i]
+            };
         }
         hybrid
     }
@@ -765,6 +823,66 @@ impl HybridModel {
         self.cue_version += 1;
         self.partial.clear();
         self.token_pos = 0;
+    }
+}
+
+impl HybridModel {
+    /// Prefix continuation (code, unfinished text): the seed may end
+    /// mid-word, so no turn-end boundary is inserted; the model decides
+    /// how the word ends ('!' after "hello, world").
+    pub fn complete(&self, prefix: &str, max_chars: usize) -> String {
+        self.decode(prefix, max_chars, false)
+    }
+
+    fn decode(&self, seed: &str, max_chars: usize, turn_end: bool) -> String {
+        // Context-only: work on a clone so generation never contaminates
+        // the live learning state.
+        let mut m = self.clone();
+        m.begin_context();
+        for c in seed.chars() {
+            m.absorb_char(c, false);
+        }
+        // Only complete a trailing word; code prompts ending in a
+        // symbol (quote, brace, paren) must not get a corrupting space.
+        if turn_end && seed.chars().last().map_or(false, is_word_char) {
+            m.absorb_char(' ', false);
+        }
+        let mut out = String::new();
+        for _ in 0..max_chars {
+            let dist = m.distribution();
+            let mut best = 0usize;
+            for i in 1..VOCAB {
+                if dist[i] > dist[best] { best = i; }
+            }
+            let ch = idx_char(best);
+            out.push(ch);
+            m.absorb_char(ch, false);
+            // A blank line ends a reply/program (paragraph boundary).
+            if out.ends_with("\n\n") { break; }
+            // Sentence-end double space, but never indentation.
+            let line = out.rsplit('\n').next().unwrap_or("");
+            if out.len() >= 40 && line.ends_with("  ") && !line.trim().is_empty() {
+                break;
+            }
+            // Greedy-loop guards ("matt matt", "is my name is my name")
+            // on word tokens, truncating at byte positions so whitespace
+            // and punctuation survive.
+            if !is_word_char(ch) {
+                let spans = word_spans(&out);
+                let n = spans.len();
+                let w = |k: usize| &out[spans[k].0..spans[k].1];
+                let cut = if n >= 2 && w(n - 1) == w(n - 2) {
+                    Some(spans[n - 1].0)
+                } else if n >= 6 && (0..3).all(|k| w(n - 3 + k) == w(n - 6 + k)) {
+                    Some(spans[n - 3].0)
+                } else if n >= 4 && (0..2).all(|k| w(n - 2 + k) == w(n - 4 + k)) {
+                    Some(spans[n - 2].0)
+                } else { None };
+                if let Some(c) = cut { out.truncate(c); break; }
+                if n >= 40 { break; }
+            }
+        }
+        out.trim_start_matches(' ').trim_end().to_string()
     }
 }
 
@@ -793,63 +911,9 @@ impl Model for HybridModel {
     }
 
     fn generate(&self, seed: &str, max_chars: usize) -> String {
-        // Context-only: work on a clone so generation never contaminates
-        // the live learning state.
-        let mut m = self.clone();
-        m.begin_context();
-        for c in seed.chars() {
-            m.absorb_char(c, false);
-        }
-        // A prompt ending mid-word ("what is my name") must complete
-        // that word so it becomes a binding cue, not a prefix filter.
-        // Only complete a trailing word; code prompts ending in a
-        // symbol (quote, brace, paren) must not get a corrupting space.
-        if seed.chars().last().map_or(false, |c| c.is_ascii_alphanumeric() || c == '_') {
-            m.absorb_char(' ', false);
-        }
-        let mut out = String::new();
-        for _ in 0..max_chars {
-            let dist = m.distribution();
-            let mut best = 0usize;
-            for i in 1..VOCAB {
-                if dist[i] > dist[best] { best = i; }
-            }
-            let ch = idx_char(best);
-            out.push(ch);
-            m.absorb_char(ch, false);
-            // Stop at a sentence-ish boundary once we have a real reply.
-            if out.len() >= 40 && out.ends_with("  ") {
-                break;
-            }
-            // Greedy decoding loops ("matt matt matt", "is my name is
-            // my name"): when a completed word repeats the previous
-            // word, or a 3-word phrase repeats, truncate before the
-            // repeat and stop. Generation-only; learning unchanged.
-            if ch == ' ' {
-                let words: Vec<&str> = out.split_whitespace().collect();
-                let n = words.len();
-                if n >= 2 && words[n - 1] == words[n - 2] {
-                    out = words[..n - 1].join(" ");
-                    break;
-                }
-                if n >= 6 && words[n - 3..] == words[n - 6..n - 3] {
-                    out = words[..n - 3].join(" ");
-                    break;
-                }
-                if n >= 4 && words[n - 2..] == words[n - 4..n - 2] {
-                    out = words[..n - 2].join(" ");
-                    break;
-                }
-                if n >= 4 && words[..n - 1].contains(&words[n - 1]) {
-                    out = words[..n - 1].join(" ");
-                    break;
-                }
-                if n >= 16 {
-                    break;
-                }
-            }
-        }
-        out.trim().to_string()
+        // Chat turn: the seed is a finished message, so a trailing word
+        // is complete and becomes a binding cue ("what is my name").
+        self.decode(seed, max_chars, true)
     }
 
     fn surprise(&self, text: &str) -> f64 {
@@ -875,6 +939,13 @@ impl Model for HybridModel {
 #[cfg(test)]
 mod hybrid_tests {
     use super::*;
+
+    /// First word token (maximal word-char run): a learned trailing
+    /// period must not turn a correct answer into a miss.
+    fn fw(s: &str) -> Option<&str> { word_spans_test(s).into_iter().next() }
+    fn word_spans_test(s: &str) -> Vec<&str> {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect()
+    }
 
     #[test]
     fn dotnet_random_matches_csharp() {
@@ -911,13 +982,13 @@ mod hybrid_tests {
         let mut reverse = 0;
         for (name, thing) in facts {
             let out = m.generate(&format!("i like {thing} and my name is "), 16);
-            if out.split_whitespace().next() == Some(name) { hello += 1; }
+            if fw(&out) == Some(name) { hello += 1; }
             let out = m.generate(&format!("{thing} is what i like and my name is "), 16);
-            if out.split_whitespace().next() == Some(name) { paraphrase += 1; }
+            if fw(&out) == Some(name) { paraphrase += 1; }
             let out = m.generate(&format!("the person who likes {thing} is called "), 16);
-            if out.split_whitespace().next() == Some(name) { paraphrase += 1; }
+            if fw(&out) == Some(name) { paraphrase += 1; }
             let out = m.generate(&format!("i am {name} and i like "), 16);
-            if out.split_whitespace().next() == Some(thing) { reverse += 1; }
+            if fw(&out) == Some(thing) { reverse += 1; }
         }
         assert!(hello >= 15, "hello {hello}/20");
         assert!(paraphrase >= 30, "paraphrase {paraphrase}/40");
@@ -932,11 +1003,11 @@ mod hybrid_tests {
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
         m.learn("teach", "hello. my name is matt. i am matt and i like halo. nice to meet you. ");
         let out = m.generate("what is my name", 140);
-        assert_eq!(out.split_whitespace().next(), Some("matt"), "got {out:?}");
-        let words: Vec<&str> = out.split_whitespace().collect();
+        assert_eq!(fw(&out), Some("matt"), "got {out:?}");
+        let words: Vec<&str> = word_spans_test(&out);
         assert!(words.windows(2).all(|w| w[0] != w[1]), "loop in {out:?}");
         let out2 = m.generate("i like halo and my name is ", 140);
-        assert_eq!(out2.split_whitespace().next(), Some("matt"), "got {out2:?}");
+        assert_eq!(fw(&out2), Some("matt"), "got {out2:?}");
     }
 
     #[test]
@@ -948,9 +1019,24 @@ mod hybrid_tests {
         m.learn("chat", "matt my name is matt and i like halo. ");
         m.learn("chat", "zorp my name is zorp and i like quixotrons. ");
         let out = m.generate("matt what is my name", 140);
-        assert_eq!(out.split_whitespace().next(), Some("matt"), "matt QA got {out:?}");
+        assert_eq!(fw(&out), Some("matt"), "matt QA got {out:?}");
         let out = m.generate("zorp what is my name", 140);
-        assert_eq!(out.split_whitespace().next(), Some("zorp"), "zorp QA got {out:?}");
+        assert_eq!(fw(&out), Some("zorp"), "zorp QA got {out:?}");
+    }
+
+    #[test]
+    fn hybrid_code_closes_its_punctuation() {
+        // Live 2027-01-01: Rust completion never emitted closing
+        // punctuation (binding layer forced ' ' at every word end).
+        let mut m = HybridModel::new();
+        let prog = "fn main() {\n    println!(\"hello, world!\");\n}\n\n";
+        for _ in 0..5 { m.learn("teacher", prog); }
+        let out = m.complete("fn main() {\n    println!(\"hello, world", 40);
+        assert_eq!(out, "!\");\n}", "got {out:?}");
+        // Chat turn semantics unchanged: a finished message's last word
+        // is complete, so the reply does not continue that word.
+        m.learn("teach", "hello. my name is matt. i am matt and i like halo. ");
+        assert_eq!(fw(&m.generate("what is my name", 140)), Some("matt"));
     }
 
     #[test]
