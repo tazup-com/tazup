@@ -54,6 +54,11 @@ row "rustc hello world" "$(echo "$o" | grep -c 'rustc: compiled.*PASS')" eq 1
 row "held-out surprise (bits/char)" "$(echo "$o" | num 'surprise held-out english: [0-9.]+')" le 5.4422
 o=$(cargo run -q --release -p tazup-teacher -- local tasks/rust 1 5 2>&1 >/dev/null | tail -1)
 row "teacher local budget 5" "$(echo "$o" | num 'summary: [0-9]+')" ge 6
+o=$(cargo run -q --release -p tazup-teacher -- local tasks/rust 1 3 2>&1 >/dev/null | tail -1)
+row "teacher Set S budget 3" "$(echo "$o" | num 'summary: [0-9]+')" ge 5
+o=$(cargo run -q --release -p tazup-teacher -- local tasks/rust-heldout 1 3 2>&1 >/dev/null | tail -1)
+row "teacher held-out budget 3" "$(echo "$o" | num 'summary: [0-9]+')" ge 4
+row "API: /test/run present" "$(grep -c '"/test/run"' crates/api/src/main.rs)" ge 1
 o=$(ex tazup-core rust_alphabet)
 row "rust_alphabet exact (through %)" "$(echo "$o" | num 'alphabet exact [0-9]+')" ge 3
 row "fizzbuzz rustc" "$(echo "$o" | num 'fizz rustc [0-9]+')" eq 1
