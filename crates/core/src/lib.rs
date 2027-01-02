@@ -266,8 +266,6 @@ const HIDDEN: usize = 2048;
 /// Episodic context lengths (symbols). Longest seen wins.
 const EPI_ORDERS: [usize; 6] = [4, 6, 8, 12, 16, 24];
 const EPI_MAX: usize = 24;
-/// Basis of the episode-anchor hash (distinct from the window hashes).
-const EPI_ANCHOR_BASIS: u64 = 0x84222325cbf29ce4;
 /// First-sighting filter size: 2^25 bits = 4 MiB, fixed.
 const EPI_FILTER_BITS: usize = 1 << 25;
 const LR: f64 = 0.15;
@@ -450,10 +448,6 @@ pub struct HybridModel {
     /// so generate()'s clone does not copy it.
     epi_seen: std::sync::Arc<Vec<u64>>,
     hist: Vec<u8>,
-    /// Episode anchor: rolling hash of every symbol since the episode began
-    /// (start of a lesson or prompt, or after a blank line), and its length.
-    epi_anchor: u64,
-    epi_anchor_len: usize,
     /// Sources whose text may become recitable (deliberate lessons).
     /// Chatter, quizzes and URLs still teach the char and binding layers.
     episodic_sources: Vec<String>,
@@ -495,8 +489,6 @@ impl HybridModel {
             epi: std::sync::Arc::new(HashMap::new()),
             epi_seen: std::sync::Arc::new(Vec::new()),
             hist: Vec::new(),
-            epi_anchor: EPI_ANCHOR_BASIS,
-            epi_anchor_len: 0,
             episodic_sources: vec!["teacher".to_string()],
             epi_learning: false,
             answering: false,
@@ -598,18 +590,8 @@ impl HybridModel {
             for &l in EPI_ORDERS.iter() {
                 if let Some(k) = self.epi_key(l) { self.epi_observe(k, actual as u8); }
             }
-            if self.epi_anchor_len > 0 { self.epi_observe(self.epi_anchor, actual as u8); }
         }
         self.hist.push(actual as u8);
-        // Advance the episode anchor; a blank line starts a new episode.
-        let n = self.hist.len();
-        if n >= 2 && idx_char(self.hist[n - 1] as usize) == '\n' && idx_char(self.hist[n - 2] as usize) == '\n' {
-            self.epi_anchor = EPI_ANCHOR_BASIS;
-            self.epi_anchor_len = 0;
-        } else {
-            self.epi_anchor = (self.epi_anchor ^ actual as u64).wrapping_mul(0x100000001b3);
-            self.epi_anchor_len += 1;
-        }
         if self.hist.len() > 2 * EPI_MAX { self.hist.drain(..self.hist.len() - EPI_MAX); }
         if learn && self.step_count > 0 {
             for c in 0..VOCAB {
@@ -701,19 +683,6 @@ impl HybridModel {
     /// confidence (n_top-1)/(n_total+1): only *repeated*, deterministic
     /// sequences are trusted; a once-seen context carries zero weight.
     fn episodic(&self) -> Option<([f64; VOCAB], f64, usize)> {
-        // Episode-anchored match first: the whole episode so far equals a
-        // taught episode's beginning. It identifies the episode however
-        // short the prompt is, so no length discount; ambiguity between
-        // episodes shows up as disagreeing counts, i.e. low trust.
-        if self.epi_anchor_len > 0 {
-            if let Some(e) = self.epi.get(&self.epi_anchor) {
-                let total: u32 = e.iter().map(|x| x.1).sum();
-                let top = e.iter().map(|x| x.1).max().unwrap_or(0);
-                let mut d = [0.0f64; VOCAB];
-                for &(c, n) in e { d[c as usize] = n as f64 / total as f64; }
-                return Some((d, (top as f64 - 1.0).max(0.0) / (total as f64 + 1.0), EPI_MAX));
-            }
-        }
         for &l in EPI_ORDERS.iter().rev() {
             let Some(k) = self.epi_key(l) else { continue };
             if let Some(e) = self.epi.get(&k) {
@@ -998,8 +967,6 @@ impl HybridModel {
         self.prediction = [1.0 / VOCAB as f64; VOCAB];
         self.prev_units = None;
         self.hist.clear();
-        self.epi_anchor = EPI_ANCHOR_BASIS;
-        self.epi_anchor_len = 0;
         self.recent.clear();
         self.cue_version += 1;
         self.partial.clear();
@@ -1052,21 +1019,12 @@ impl HybridModel {
             if !is_word_char(ch) {
                 let spans = word_spans(&out);
                 let n = spans.len();
-                // A loop is a run of k words repeated verbatim (separators
-                // included) with only whitespace between the two copies:
-                // "matt matt", "is my name is my name". "i32) -> i32" is
-                // not a loop: code repeats tokens across punctuation.
-                let repeats = |k: usize| -> bool {
-                    if n < 2 * k { return false; }
-                    let a = &out[spans[n - 2 * k].0..spans[n - k - 1].1];
-                    let b = &out[spans[n - k].0..spans[n - 1].1];
-                    a == b && out[spans[n - k - 1].1..spans[n - k].0].trim().is_empty()
-                };
-                let cut = if repeats(1) {
+                let w = |k: usize| &out[spans[k].0..spans[k].1];
+                let cut = if n >= 2 && w(n - 1) == w(n - 2) {
                     Some(spans[n - 1].0)
-                } else if repeats(3) {
+                } else if n >= 6 && (0..3).all(|k| w(n - 3 + k) == w(n - 6 + k)) {
                     Some(spans[n - 3].0)
-                } else if repeats(2) {
+                } else if n >= 4 && (0..2).all(|k| w(n - 2 + k) == w(n - 4 + k)) {
                     Some(spans[n - 2].0)
                 } else { None };
                 if let Some(c) = cut { out.truncate(c); break; }
@@ -1080,8 +1038,6 @@ impl HybridModel {
 impl Model for HybridModel {
     fn learn(&mut self, source: &str, text: &str) -> LearningEvent {
         self.epi_learning = self.episodic_sources.iter().any(|s| s == source);
-        self.epi_anchor = EPI_ANCHOR_BASIS;
-        self.epi_anchor_len = 0;
         let mut bits = 0.0;
         let mut n = 0usize;
         for raw in text.chars() {
@@ -1306,34 +1262,6 @@ mod hybrid_tests {
             }
         }
         assert_eq!(c.complete("fn greet", 60), "() {\n    println!(\"good morning\");\n}");
-    }
-
-    #[test]
-    fn episode_anchor_replays_from_a_short_prompt() {
-        // Two programs share their last lines; only the episode start
-        // ("fn max" vs "fn double") says which one we are in.
-        let progs = [
-            "fn max(a: i32, b: i32) -> i32 {\n    if a > b {\n        a\n    } else {\n        b\n    }\n}\nfn main() {\n    println!(\"{}\", max(4, 9));\n}\n",
-            "fn double(x: i32) -> i32 {\n    x * 2\n}\nfn main() {\n    println!(\"{}\", double(21));\n}\n",
-        ];
-        let mut m = HybridModel::new();
-        for _ in 0..5 { for p in progs { m.learn("teacher", &format!("{p}\n")); } }
-        for p in progs {
-            let sig = &p[..p.find('(').unwrap()];
-            assert_eq!(format!("{sig}{}\n", m.complete(sig, 200)), p);
-        }
-    }
-
-    #[test]
-    fn loop_guard_cuts_word_loops_not_code_repeats() {
-        let mut m = HybridModel::new();
-        for _ in 0..5 { m.learn("teacher", "fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n"); }
-        assert_eq!(m.complete("fn add", 60), "(a: i32, b: i32) -> i32 {\n    a + b\n}");
-        let mut e = HybridModel::new();
-        e.learn("teach", "hello. my name is matt. i am matt and i like halo. ");
-        let out = e.generate("what is my name", 140);
-        let w: Vec<&str> = word_spans_test(&out);
-        assert!(w.windows(2).all(|x| x[0] != x[1]), "loop in {out:?}");
     }
 
     #[test]

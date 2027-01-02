@@ -17,7 +17,9 @@ fn main() {
     m.learn("seed", "hello. i am learning in public. every conversation teaches me. tazup is a movement to raise an ai on devices people provision, for the benefit of all life. talk to me and watch me learn. ");
     let dense = "the history of the island spans many centuries. traders arrived by ship and built harbors along the coast. mountains rise in the interior and rivers run to the sea. people farm the valleys and fish the waters. ";
     for (i, (name, thing, place)) in facts.iter().enumerate() {
-        m.learn("chat", &format!("{name} my name is {name} and i like {thing} and i live in {place}. "));
+        // Founder ruling 2027-01-02 (issue #4, option 1): the fact also teaches the
+        // "i am <name>" form, so "who am i" has taught evidence.
+        m.learn("chat", &format!("{name} my name is {name} and i like {thing} and i live in {place}. i am {name}. "));
         if i % 4 == 3 { m.learn("url", dense); }
         if i % 5 == 4 { m.learn("chat", "someone hello everyone this is fun today. "); }
     }
