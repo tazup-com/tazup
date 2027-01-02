@@ -56,7 +56,11 @@ fn b3_write_budget_stops_writer() {
     let d = provisioned(100);
     let (m, _, _) = unit(&d, [5000, 500, 4, 10_000], &["write", "20", &d]);
     assert!(m.contains("\"outcome\":\"exceeded:write\""), "{m}");
-    assert!(num(&m, "write_bytes") < 6 << 20, "{m}");
+    // Bar: at most budget + one poll's writes (20 ms at 1 MB/10 ms = 2 MB). A sample can land
+    // exactly on the budget (4 MB is not over 4 MB), so the stop comes one poll later; filesystem
+    // metadata/journal blocks also count in write_bytes. Bound: 4 MB + 2 MB + 64 KB. The first
+    // translation (strict < 6 MB) flaked post-merge on d8d66fa; 100 runs: max 6,303,744 bytes.
+    assert!(num(&m, "write_bytes") <= (6 << 20) + (64 << 10), "{m}");
 }
 
 #[test]
