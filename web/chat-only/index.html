@@ -40,7 +40,8 @@ async function refresh(){
  try{
   const [m,s]=await Promise.all([fetch(API+"/messages").then(r=>r.json()),fetch(API+"/status").then(r=>r.json())]);
   const kindOf=x=>x.kind||(x.lesson?'lesson':'chat');
-  const render=x=>{const k=kindOf(x);return `<div class="msg"><span class="kind kind-${k}">[${k}]</span> <span class="author">${esc(x.author)}</span> <span class="ts">${fmtTs(x.ts)}</span> ${esc(x.text)}${x.reply?`<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div>`:''}</div>`;};
+  const testDetail=x=>x.test?`<div class="reply">${x.test.verdict==='pass'?'\u2713':'\u2717'} ${esc(x.test.suite)} #${x.test.case} (${esc(x.test.mode)}): <code>${esc(x.test.prompt)}</code> \u2192 <code>${esc(x.test.completion)}</code> (expected <code>${esc(x.test.expected)}</code>)</div>`:'';
+  const render=x=>{const k=kindOf(x);return `<div class="msg"><span class="kind kind-${k}">[${k}]</span> <span class="author">${esc(x.author)}</span> <span class="ts">${fmtTs(x.ts)}</span> ${esc(x.text)}${testDetail(x)}${x.reply?`<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div>`:''}</div>`;};
   const rev=[...m.messages].reverse();
   document.getElementById("messages").innerHTML=rev.length?
    rev.slice(0,shown).map(render).join("")+
