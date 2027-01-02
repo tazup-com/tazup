@@ -5,9 +5,12 @@
 # Bars come from docs/*-tests.md; raising a bar is a reviewed change to this file.
 set -u
 cd "$(dirname "$0")/.."
+command -v cargo >/dev/null 2>&1 || { echo "FAIL  cargo not found on PATH: no data, no gate"; echo "== GATE FAIL"; exit 1; }
+command -v rustc >/dev/null 2>&1 || { echo "FAIL  rustc not found on PATH: no data, no gate"; echo "== GATE FAIL"; exit 1; }
 fail=0
-row() { # name, got, op, want
+row() { # name, got, op, want. An empty or non-numeric reading is a FAIL, never a PASS.
   local ok=0
+  if [ -z "$2" ]; then printf "FAIL  %-34s %8s  (%s %s)\n" "$1" "(none)" "$3" "$4"; fail=1; return; fi
   case "$3" in
     ge) awk -v g="$2" -v w="$4" 'BEGIN{exit !(g+0 >= w+0)}' && ok=1 ;;
     le) awk -v g="$2" -v w="$4" 'BEGIN{exit !(g+0 <= w+0)}' && ok=1 ;;
@@ -23,7 +26,8 @@ echo "== building"
 cargo build -q --release --workspace --examples 2>&1 | grep -E "^error" && { echo "FAIL build"; exit 1; }
 
 t=$(cargo test -q --release --workspace 2>&1 | grep -E "^test result")
-row "workspace tests failed" "$(echo "$t" | awk '{f+=$6} END{print f+0}')" eq 0
+row "workspace test suites run" "$(echo "$t" | grep -c 'test result' | awk '$1>0')" ge 1
+row "workspace tests failed" "$( [ -n "$t" ] && echo "$t" | awk '{f+=$6} END{print f+0}')" eq 0
 
 o=$(ex tazup-core hello_world);         row "hello_world" "$(echo "$o" | num 'SCORE [0-9]+')" ge 15
 for h in brain_quality brain_quality_fresh; do
@@ -49,7 +53,10 @@ row "rust_completion" "$(echo "$o" | num 'exact [0-9]+')" ge 8
 row "rustc hello world" "$(echo "$o" | grep -c 'rustc: compiled.*PASS')" eq 1
 row "held-out surprise (bits/char)" "$(echo "$o" | num 'surprise held-out english: [0-9.]+')" le 5.4422
 o=$(cargo run -q --release -p tazup-teacher -- local tasks/rust 1 5 2>&1 >/dev/null | tail -1)
-row "teacher local budget 5" "$(echo "$o" | num 'summary: [0-9]+')" ge 5
+row "teacher local budget 5" "$(echo "$o" | num 'summary: [0-9]+')" ge 6
+o=$(ex tazup-core rust_alphabet)
+row "rust_alphabet exact (through %)" "$(echo "$o" | num 'alphabet exact [0-9]+')" ge 3
+row "fizzbuzz rustc" "$(echo "$o" | num 'fizz rustc [0-9]+')" eq 1
 
 echo "== $( [ $fail = 0 ] && echo 'GATE PASS' || echo 'GATE FAIL' )"
 exit $fail
