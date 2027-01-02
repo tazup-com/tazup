@@ -1,0 +1,9 @@
+prefix fn big
+expect true\n
+---
+fn big(n: i32) -> bool {
+    n > 10
+}
+fn main() {
+    println!("{}", big(12));
+}

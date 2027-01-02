@@ -1,0 +1,9 @@
+[package]
+name = "tazup-teacher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tazup machine teacher v0: rustc-verified learning loop (std-only)"
+
+[dependencies]
+tazup-core = { path = "../core" }
