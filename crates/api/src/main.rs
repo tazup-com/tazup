@@ -55,7 +55,7 @@ struct Message {
 
 /// Latest harness scores, updated on each deploy that re-runs gates.
 /// Source of truth for history: docs/test-history.md.
-const SCORES_JSON: &str = "{\"updated\":\"2027-01-01\",\"brain_quality_bars\":\"9/10\",\"paraphrase\":\"13/20\",\"hello_world\":\"20/20\",\"preschool\":\"4/6\",\"rust_completion\":\"9/10\",\"rust_fresh\":\"10/10\",\"small_programs\":\"10/10\",\"small_rustc\":\"5/5\",\"rustc_hello\":\"PASS\"}";
+const SCORES_JSON: &str = "{\"updated\":\"2027-01-01\",\"brain_quality_bars\":\"10/10\",\"paraphrase\":\"20/20\",\"hello_world\":\"20/20\",\"preschool\":\"4/6\",\"rust_completion\":\"10/10\",\"rust_fresh\":\"10/10\",\"small_programs\":\"10/10\",\"small_rustc\":\"5/5\",\"rustc_hello\":\"PASS\"}";
 
 struct State {
     model: HybridModel,
