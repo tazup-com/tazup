@@ -29,6 +29,8 @@ cargo build -q --release --workspace --examples 2>&1 | grep -E "^error" && { ech
 t=$(cargo test -q --release --workspace 2>&1 | grep -E "^test result")
 row "workspace test suites run" "$(echo "$t" | grep -c 'test result' | awk '$1>0')" ge 1
 row "workspace tests failed" "$( [ -n "$t" ] && echo "$t" | awk '{f+=$6} END{print f+0}')" eq 0
+b=$(cargo test -q --release -p tazup-agent --test budgets -- --test-threads=1 2>&1 | grep -oE "[0-9]+ passed" | grep -oE "[0-9]+")
+row "agent budget bars B1-B6 (docs/node-budgets-design.md)" "$b" ge 6
 
 o=$(ex tazup-core hello_world);         row "hello_world" "$(echo "$o" | num 'SCORE [0-9]+')" ge 15
 S[hello_world]="$(echo "$o" | grep -oE 'SCORE [0-9]+/[0-9]+' | grep -oE '[0-9]+/[0-9]+')"

@@ -11,6 +11,8 @@
 //! execution arrives only after security review — nobody should provision
 //! a real machine to this yet.
 
+mod budget;
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -130,6 +132,7 @@ fn usage() -> &'static str {
      \x20 tazup-agent status\n\
      \x20 tazup-agent heartbeat [--api http://host:port]\n\
      \x20 tazup-agent leave\n\
+     \x20 tazup-agent run-unit --cpu-ms <ms> --rss-mb <MB> --write-mb <MB> --wall-ms <ms> -- <cmd> [args]\n\
      \n\
      Options: --config-dir <dir> (or env TAZUP_AGENT_DIR) for the config file.\n\
      Leaving is always allowed: `leave` deletes the provision record."
@@ -239,6 +242,35 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
+        "run-unit" => {
+            let p = load(&flags)?; // consent first: no provision, no work
+            let sep = argv.iter().position(|a| a == "--").ok_or("missing `-- <command>`")?;
+            let command = &argv[sep + 1..];
+            if command.is_empty() { return Err("missing command after --".into()); }
+            let (flags, _) = parse_flags(&argv[1..sep]);
+            let num = |k: &str| -> Result<u64, String> {
+                flags.get(k).ok_or_else(|| format!("missing --{k}"))?
+                    .parse().map_err(|_| format!("invalid --{k}"))
+            };
+            let b = budget::Budget {
+                cpu_ms: num("cpu-ms")?,
+                rss_kb: num("rss-mb")? * 1024,
+                write_bytes: num("write-mb")? << 20,
+                wall_ms: num("wall-ms")?,
+            };
+            check_budget(&p, &b)?;
+            let mut c = std::process::Command::new(&command[0]);
+            c.args(&command[1..]);
+            println!("{}", budget::run_unit(c, b)?.to_json());
+            Ok(())
+        }
+        "workload" => {
+            // Built-in test workloads for the budget bars.
+            let kind = argv.get(1).ok_or("workload kind")?;
+            let amount: u64 = argv.get(2).ok_or("workload amount")?.parse().map_err(|_| "amount")?;
+            let dir = argv.get(3).cloned().unwrap_or_else(|| std::env::temp_dir().display().to_string());
+            budget::workload(kind, amount, &dir)
+        }
         "leave" => {
             let path = config_path(&flags);
             match std::fs::remove_file(&path) {
@@ -252,6 +284,20 @@ fn run() -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// A unit's budget may never exceed the owner's provisioned limits.
+fn check_budget(p: &Provision, b: &budget::Budget) -> Result<(), String> {
+    if b.rss_kb > p.ram_mb * 1024 {
+        return Err(format!("rss budget exceeds provisioned ram ({} MB)", p.ram_mb));
+    }
+    if b.cpu_ms * 100 > p.cpu_percent as u64 * b.wall_ms {
+        return Err(format!("cpu budget exceeds {}% of the wall budget", p.cpu_percent));
+    }
+    if b.write_bytes > p.storage_gb << 30 {
+        return Err(format!("write budget exceeds provisioned storage ({} GB)", p.storage_gb));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

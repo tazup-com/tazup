@@ -41,3 +41,13 @@ metering that later feeds credits. Budgets may never exceed the owner's provisio
   cpu_percent x wall budget); no config -> refused (consent first).
 - B7 Zero dependencies; existing tests and scripts/gate.sh unchanged and green.
 Test workloads are built into the agent (`--selftest-workload cpu|ram|write|sleep`), so no external tools.
+
+## Results (after code; bars above unchanged)
+Concrete bounds used by crates/agent/tests/budgets.rs, from the declared "one poll" slack (POLL_MS 20;
+ram workload grows 5 MB/10 ms, write workload 1 MB+fsync/10 ms): B1 cpu_ms in [300,360]; B2 peak < 60 MB
+and the workload never reports reaching 200 MB; B3 write_bytes < 6 MB; B4 wall_ms <= 260; B5 within 15%.
+This sandbox (6.18 kernel), by hand: B1 cpu 310 ms; B2 peak 51.7 MB at 100 ms; B3 4.01 MB at 40 ms;
+B4 201 ms; B5 metered 400 vs self 400; B6 refused RAM > provision, CPU > 25% x wall, and no config.
+Gate: new row "agent budget bars B1-B6" (33 rows), clean clone GATE PASS. Zero deps added.
+No measured score changes, so docs/scores.json is unchanged (published-scores row still passes).
+Linux-only by design (/proc); on other OSes run-unit would need its own meter, not in this slice.
