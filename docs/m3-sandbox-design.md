@@ -87,3 +87,32 @@ Any setup error exits 125 without running the program. On non-Linux the binary r
 - Caught by my own clean-clone gate before the PR: adding the `tazup-jail` binary made
   `cargo run -p tazup-teacher` ambiguous, so the three teacher rows printed nothing. Fixed with
   `default-run = "tazup-teacher"`.
+
+## Gatekeeper VM failure and fix (2027-01-02, after Kitt's gate on d061eab)
+Kitt's clean-clone gate in the gatekeeper VM (running as root) failed: S1–S5 errored because
+`tazup-jail` exited 125 with "mount /home/hatch: Operation not permitted". The jail failed closed,
+as designed, so nothing ran unsandboxed. The cause was the per-mount remount loop: one mount in
+that VM refused a read-only bind remount inside the user namespace. I could not reproduce that here.
+A tmpfs mounted at /home/hatch with nosymfollow, read-only, over-mounted, a read-only bind, or
+lazytime all work on both paths, so the mount type is likely specific to the VM (for example a
+shared-folder filesystem).
+
+Fix: the primary path no longer remounts mounts one by one. A single `mount_setattr(2)` call
+(Linux 5.12+, `AT_RECURSIVE`, set `MOUNT_ATTR_RDONLY`) makes the whole tree read-only.
+Setting read-only is never refused by the kernel's locked-flag rules, which only forbid clearing
+flags. The scratch dir then gets its own bind mount with read-only cleared on that mount alone.
+On ENOSYS (kernel older than 5.12) the old per-mount loop remains as a fallback, and can be
+forced with TAZUP_JAIL_LEGACY_REMOUNT=1 for comparison.
+
+Evidence here:
+- S1–S6 pass 6/6 on both paths; S7 passes.
+- S8: 50/50 runs with no surviving processes.
+- With a pass-through wrapper in place of the jail, S1, S2 and S5 still fail.
+
+Still to confirm on the VM:
+- That the new path passes there (needs a kernel of 5.12 or later).
+- The `nobody` case ("setgroups: Permission denied"). That error typically comes from the
+  AppArmor restriction on unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=1`,
+  Ubuntu 23.10+), which blocks non-root users even where `unshare` itself is allowed. The gate
+  runs as root, so this does not block M3. Whether to use a dedicated unprivileged teacher user is
+  a host decision; it would need an AppArmor profile for tazup-jail or that sysctl changed.

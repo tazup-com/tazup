@@ -5,8 +5,9 @@
 //!   1. unshare user + mount + net + pid namespaces (libc via std's existing link; no crates);
 //!   2. map the caller's uid/gid to a NON-root id (1000) inside the user namespace, so the
 //!      program's execve clears every capability (a root-mapped program could remount / rw);
-//!   3. make the mount tree private, bind the scratch dir onto itself, then remount every other
-//!      mount read-only (keeping its locked nosuid/nodev/noexec/atime flags);
+//!   3. make the mount tree private and the whole tree read-only in one recursive
+//!      mount_setattr(2) call, then give the scratch dir its own writable bind mount (kernels
+//!      before 5.12: remount each mount read-only, keeping its locked flags);
 //!   4. the new net namespace has only a down loopback: no network, not even the host's 127.0.0.1.
 //! The program then runs as pid 1 of the new pid namespace, with no_new_privs and
 //! PDEATHSIG=SIGKILL: when it exits, or this wrapper is killed (timeout), the kernel kills every
@@ -25,6 +26,31 @@ mod jail {
         fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
         fn getuid() -> u32;
         fn getgid() -> u32;
+        fn syscall(n: i64, ...) -> i64;
+    }
+
+    /// `struct mount_attr` for mount_setattr(2) (Linux 5.12+).
+    #[repr(C)]
+    struct MountAttr { attr_set: u64, attr_clr: u64, propagation: u64, userns_fd: u64 }
+    const SYS_MOUNT_SETATTR: i64 = 442; // same number on x86_64 and aarch64 (generic table)
+    const AT_FDCWD: i64 = -100;
+    const AT_RECURSIVE: u64 = 0x8000;
+    const MOUNT_ATTR_RDONLY: u64 = 1;
+    const ENOSYS: i32 = 38;
+
+    /// Sets (or clears) read-only on `path`'s mount, recursively if asked. Setting read-only is
+    /// never refused by the kernel's locked-flag rules, which only forbid *clearing* flags.
+    fn set_readonly(path: &str, recursive: bool, on: bool) -> Result<(), i32> {
+        let p = c(path).map_err(|_| 22)?;
+        let attr = MountAttr {
+            attr_set: if on { MOUNT_ATTR_RDONLY } else { 0 },
+            attr_clr: if on { 0 } else { MOUNT_ATTR_RDONLY },
+            propagation: 0, userns_fd: 0,
+        };
+        let flags = if recursive { AT_RECURSIVE } else { 0 };
+        let r = unsafe { syscall(SYS_MOUNT_SETATTR, AT_FDCWD, p.as_ptr(), flags,
+                                 &attr as *const MountAttr, std::mem::size_of::<MountAttr>()) };
+        if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0)) }
     }
 
     const CLONE_NEWNS: i32 = 0x0002_0000;
@@ -113,12 +139,26 @@ mod jail {
         std::fs::write("/proc/self/uid_map", format!("{INNER_ID} {uid} 1")).map_err(|e| format!("uid_map: {e}"))?;
         std::fs::write("/proc/self/gid_map", format!("{INNER_ID} {gid} 1")).map_err(|e| format!("gid_map: {e}"))?;
         do_mount(None, "/", MS_REC | MS_PRIVATE)?;
+        if std::env::var_os("TAZUP_JAIL_LEGACY_REMOUNT").is_none() {
+            // Primary path: one recursive call makes the whole tree read-only, then the scratch
+            // dir gets its own bind mount with read-only cleared on that mount alone.
+            match set_readonly("/", true, true) {
+                Ok(()) => {
+                    do_mount(Some(scratch), scratch, MS_BIND)?;
+                    set_readonly(scratch, false, false)
+                        .map_err(|e| format!("mount_setattr rw {scratch}: errno {e}"))?;
+                    return Ok(());
+                }
+                Err(ENOSYS) => {} // kernel < 5.12: fall through to the per-mount loop
+                Err(e) => return Err(format!("mount_setattr ro / (recursive): errno {e}")),
+            }
+        }
+        // Fallback (kernel < 5.12): remount each mount read-only, keeping its locked flags.
         do_mount(Some(scratch), scratch, MS_BIND)?;
         let prefix = format!("{}/", scratch.trim_end_matches('/'));
         for (mp, keep) in mounts()? {
             if mp == scratch || mp.starts_with(&prefix) { continue; }
-            // Submounts hidden under a mount that is itself over-mounted are unreachable; a
-            // remount error on a reachable path fails closed.
+            // A remount error on a reachable path fails closed (and names the mount).
             if let Err(e) = do_mount(None, &mp, MS_BIND | MS_REMOUNT | MS_RDONLY | keep) {
                 if std::path::Path::new(&mp).exists() { return Err(e); }
             }
