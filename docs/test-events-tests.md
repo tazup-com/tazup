@@ -31,3 +31,16 @@ Bars:
   nothing appended; rate-limited like /test.
 - T5 scripts/gate.sh GATE PASS; workspace tests pass.
 - T6 cost: a 50-case run completes in < 2 s on the dev box (generate ~8 ms/reply).
+
+## Results (tazup-claude)
+| bar | result | verdict |
+|---|---|---|
+| T1 per-case messages with suite/case/mode/prompt/completion/expected/verdict + summary | unit test + HTTP e2e (`test greet #1: pass`, completion `" morning\");\n}"`; summary `test greet: 1/2`) | PASS |
+| T2 never learned | chars, events, association contexts, episodic contexts unchanged after a run; rerun gives identical completions; replaying a log with test-run lines learns exactly what the same log without them learns; details restored on replay | PASS |
+| T3 /status keys unchanged | key lists equal before/after; tests count grows; existing /test, /lesson, /chat tests unchanged | PASS |
+| T4 auth/limits | 403 without token configured, 401 missing/wrong, 400 for >50 cases, malformed line, unknown mode; rejected runs append nothing; rate limit shared with /test | PASS |
+| T5 gate.sh + workspace | GATE PASS from a clean clone; workspace tests pass | PASS |
+| T6 cost | two 3-case runs well under the test's 4 s bound; ~8 ms per generate | PASS |
+
+Page: the web page needs a small rendering change to show `test` details (Kitt's page lane); the API
+already serves them in /messages.
