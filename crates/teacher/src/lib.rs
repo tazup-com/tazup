@@ -335,7 +335,7 @@ mod tests {
         assert_eq!((t.prefix.as_str(), t.expect.as_str()), ("fn fact", "120\n"));
         assert!(parse_task("x", "expect 1\\n\n").is_err());
         assert!(parse_task("x", "prefix fn a\nexpect 1\\n\n---\nfn b() {}\n").is_err());
-        assert_eq!(load_tasks(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tasks/rust"))).unwrap().len(), 5);
+        assert_eq!(load_tasks(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tasks/rust"))).unwrap().len(), 6);
     }
 
     #[test]
@@ -419,7 +419,7 @@ mod tests {
         for t in &tasks { s.reread_reference(t.reference.as_ref().unwrap()); }
         let mut teacher = Teacher::new(Limits::default(), wd());
         let passed = tasks.iter().filter(|t| teacher.run_task(&mut s, t, 5)).count();
-        assert_eq!(passed, 5);
+        assert_eq!(passed, tasks.len());
         for a in teacher.log.iter().filter(|a| a.outcome == Outcome::Pass) {
             let task = tasks.iter().find(|t| t.name == a.task).unwrap();
             assert_eq!(verify(&a.program, &task.expect, &Limits::default(), &wd()), Outcome::Pass);
