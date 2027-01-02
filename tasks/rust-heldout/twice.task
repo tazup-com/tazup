@@ -1,0 +1,11 @@
+prefix fn twice
+expect abab\n
+---
+fn twice(s: &str) -> String {
+    let mut t = String::from(s);
+    t.push_str(s);
+    t
+}
+fn main() {
+    println!("{}", twice("ab"));
+}

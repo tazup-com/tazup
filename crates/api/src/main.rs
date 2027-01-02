@@ -16,10 +16,6 @@
 //!                              <TAZUP_LESSON_TOKEN>`: learn as source
 //!                              "teacher" (may become recitable), in public
 //! - `POST /complete`         — {prefix}: prefix continuation, no learning
-//! - `POST /test/run`         — {author, suite, cases} + lesson token: run
-//!                              mode|prompt|expected cases on the live brain
-//!                              (never learned); one public test message per
-//!                              case with prompt/completion/expected/verdict
 //! - `POST /test`             — {author, text} + lesson token: public
 //!                              test result in the stream, kind "test",
 //!                              NOT learned (tests measure, lessons teach)
@@ -55,45 +51,6 @@ struct Message {
     /// Stream kind: "chat" | "lesson" | "test". Tests are public
     /// measurements; they never teach the model.
     kind: &'static str,
-    /// Per-case detail of a public test run (POST /test/run); None otherwise.
-    test: Option<TestDetail>,
-}
-
-/// One case of a public test run on the live brain. Measured, never learned.
-#[derive(Clone)]
-struct TestDetail {
-    suite: String,
-    case: usize,
-    mode: String,
-    prompt: String,
-    completion: String,
-    expected: String,
-    pass: bool,
-}
-
-impl TestDetail {
-    fn json(&self) -> String {
-        format!(
-            "{{\"suite\":\"{}\",\"case\":{},\"mode\":\"{}\",\"prompt\":\"{}\",\"completion\":\"{}\",\"expected\":\"{}\",\"verdict\":\"{}\"}}",
-            json_escape(&self.suite), self.case, json_escape(&self.mode), json_escape(&self.prompt),
-            json_escape(&self.completion), json_escape(&self.expected), if self.pass { "pass" } else { "fail" }
-        )
-    }
-
-    /// Parse the `test` object of a log line (replay).
-    fn from_log(line: &str) -> Option<TestDetail> {
-        let i = line.find("\"test\":{")?;
-        let obj = &line[i + 7..];
-        Some(TestDetail {
-            suite: json_string_field(obj, "suite")?,
-            case: json_number_field(obj, "case").unwrap_or(0).max(0) as usize,
-            mode: json_string_field(obj, "mode")?,
-            prompt: json_string_field(obj, "prompt")?,
-            completion: json_string_field(obj, "completion").unwrap_or_default(),
-            expected: json_string_field(obj, "expected")?,
-            pass: json_string_field(obj, "verdict").as_deref() == Some("pass"),
-        })
-    }
 }
 
 /// Latest harness scores, updated on each deploy that re-runs gates.
@@ -179,8 +136,7 @@ impl State {
                     if kind == "test" && explicit_kind.is_some() {
                         // A test measures; it must not teach, even on replay.
                         let seq = s.messages.len() as u64 + 1;
-                        let test = TestDetail::from_log(line);
-                        s.messages.push(Message { seq, ts, author, text, reply, lesson: false, kind, test });
+                        s.messages.push(Message { seq, ts, author, text, reply, lesson: false, kind });
                         continue;
                     }
                     let ev = if lesson {
@@ -198,7 +154,7 @@ impl State {
                     };
                     s.events.push(ev);
                     let seq = s.messages.len() as u64 + 1;
-                    s.messages.push(Message { seq, ts, author, text, reply, lesson, kind, test: None });
+                    s.messages.push(Message { seq, ts, author, text, reply, lesson, kind });
                 }
             }
         }
@@ -472,7 +428,7 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
     let msg_text = format!("📖 learn from {url}");
     let seq = st.messages.len() as u64 + 1;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone(), lesson: false, kind: "chat", test: None });
+    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone(), lesson: false, kind: "chat" });
     if let Some(path) = st.log_path.clone() {
         let line = format!(
             "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"learned\":\"{}\"}}\n",
@@ -527,7 +483,7 @@ fn handle_lesson(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, clie
     st.events.push(event.clone());
     let seq = st.messages.len() as u64 + 1;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: true, kind: "lesson", test: None });
+    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: true, kind: "lesson" });
     if let Some(path) = st.log_path.clone() {
         let line = format!(
             "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":true,\"kind\":\"lesson\"}}\n",
@@ -564,7 +520,7 @@ fn handle_test(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, client
     };
     let seq = st.messages.len() as u64 + 1;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: false, kind: "test", test: None });
+    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: false, kind: "test" });
     if let Some(path) = st.log_path.clone() {
         let line = format!(
             "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":false,\"kind\":\"test\"}}\n",
@@ -576,121 +532,6 @@ fn handle_test(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, client
         eprintln!("[test] ts={ts} ip={client_ip} author={author} chars={}", text.chars().count());
     }
     (200, format!("{{\"seq\":{seq},\"kind\":\"test\",\"learned\":false}}"))
-}
-
-fn unescape_case(s: &str) -> String {
-    let mut out = String::new();
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            match it.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('|') => out.push('|'),
-                Some('\\') => out.push('\\'),
-                Some(o) => { out.push('\\'); out.push(o); }
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Split a case line on unescaped `|` into exactly three fields.
-fn split_case(line: &str) -> Option<(String, String, String)> {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut esc = false;
-    for c in line.chars() {
-        if esc { cur.push('\\'); cur.push(c); esc = false; continue; }
-        match c { '\\' => esc = true, '|' => { parts.push(std::mem::take(&mut cur)); } _ => cur.push(c) }
-    }
-    if esc { cur.push('\\'); }
-    parts.push(cur);
-    if parts.len() != 3 { return None; }
-    Some((parts[0].trim().to_string(), unescape_case(&parts[1]), unescape_case(&parts[2])))
-}
-
-fn first_word(s: &str) -> String {
-    s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("").to_ascii_lowercase()
-}
-
-/// Public test run on the live brain (token-gated). Each case goes through generate/complete, which
-/// work on a clone: nothing is learned. One public message per case plus a summary, all logged.
-fn handle_test_run(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, client_ip: &str) -> (u16, String) {
-    let mut st = state.lock().unwrap();
-    let Some(token) = st.lesson_token.clone() else {
-        return (403, "{\"error\":\"tests disabled (no lesson token configured)\"}".into());
-    };
-    let presented = auth.and_then(|h| h.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
-    if !token_eq(presented, &token) {
-        return (401, "{\"error\":\"lesson token required\"}".into());
-    }
-    let author: String = json_string_field(body, "author").unwrap_or_else(|| "teacher".into()).chars().take(40).collect();
-    let suite: String = json_string_field(body, "suite").unwrap_or_else(|| "adhoc".into()).chars().take(60).collect();
-    let cases_text = json_string_field(body, "cases").unwrap_or_default();
-    let mut cases = Vec::new();
-    for (i, line) in cases_text.lines().filter(|l| !l.trim().is_empty()).enumerate() {
-        let Some((mode, prompt, expected)) = split_case(line) else {
-            return (400, format!("{{\"error\":\"case {} must be mode|prompt|expected\"}}", i + 1));
-        };
-        if !matches!(mode.as_str(), "first" | "exact" | "contains") || prompt.is_empty() || prompt.chars().count() > 2000 {
-            return (400, format!("{{\"error\":\"case {}: mode first|exact|contains, prompt 1..=2000 chars\"}}", i + 1));
-        }
-        cases.push((mode, prompt, expected));
-    }
-    if cases.is_empty() || cases.len() > 50 {
-        return (400, "{\"error\":\"cases: 1..=50 lines of mode|prompt|expected\"}".into());
-    }
-    if !rate_ok(&mut st, client_ip, "test") {
-        return (429, "{\"error\":\"rate limit: 30 tests/min\"}".into());
-    }
-    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let mut passed = 0;
-    let mut lines = String::new();
-    let mut details = Vec::new();
-    for (i, (mode, prompt, expected)) in cases.iter().enumerate() {
-        let completion = match mode.as_str() {
-            "exact" => st.model.complete(prompt, expected.chars().count() + 16),
-            _ => st.model.generate(prompt, 140),
-        };
-        let pass = match mode.as_str() {
-            "exact" => completion == expected.trim_end(),
-            "first" => first_word(&completion) == expected.to_ascii_lowercase(),
-            _ => completion.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .any(|w| !w.is_empty() && w.eq_ignore_ascii_case(expected)),
-        };
-        if pass { passed += 1; }
-        details.push(TestDetail { suite: suite.clone(), case: i + 1, mode: mode.clone(), prompt: prompt.clone(), completion, expected: expected.clone(), pass });
-    }
-    let mut seqs = Vec::new();
-    for d in details {
-        let seq = st.messages.len() as u64 + 1;
-        let text = format!("test {} #{}: {}", d.suite, d.case, if d.pass { "pass" } else { "fail" });
-        lines.push_str(&format!(
-            "{{\"ts\":{ts},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":false,\"kind\":\"test\",\"test\":{}}}\n",
-            json_escape(client_ip), json_escape(&author), json_escape(&text), d.json()
-        ));
-        st.messages.push(Message { seq, ts, author: author.clone(), text, reply: String::new(), lesson: false, kind: "test", test: Some(d) });
-        seqs.push(seq);
-    }
-    let summary = format!("test {suite}: {passed}/{}", cases.len());
-    let seq = st.messages.len() as u64 + 1;
-    lines.push_str(&format!(
-        "{{\"ts\":{ts},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":false,\"kind\":\"test\"}}\n",
-        json_escape(client_ip), json_escape(&author), json_escape(&summary)
-    ));
-    st.messages.push(Message { seq, ts, author: author.clone(), text: summary.clone(), reply: String::new(), lesson: false, kind: "test", test: None });
-    if let Some(path) = st.log_path.clone() {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = f.write_all(lines.as_bytes());
-        }
-        eprintln!("[test-run] ts={ts} ip={client_ip} author={author} suite={suite} {passed}/{}", cases.len());
-    }
-    (200, format!("{{\"suite\":\"{}\",\"passed\":{passed},\"total\":{},\"first_seq\":{},\"summary_seq\":{seq},\"learned\":false}}",
-        json_escape(&suite), cases.len(), seqs.first().copied().unwrap_or(seq)))
 }
 
 fn rate_ok(st: &mut State, ip: &str, kind: &str) -> bool {
@@ -736,15 +577,14 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 .iter()
                 .map(|m| {
                     format!(
-                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"lesson\":{},\"kind\":\"{}\"{}}}",
+                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"lesson\":{},\"kind\":\"{}\"}}",
                         m.seq,
                         m.ts,
                         json_escape(&m.author),
                         json_escape(&m.text),
                         json_escape(&m.reply),
                         m.lesson,
-                        m.kind,
-                        m.test.as_ref().map(|t| format!(",\"test\":{}", t.json())).unwrap_or_default()
+                        m.kind
                     )
                 })
                 .collect();
@@ -884,7 +724,6 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 reply: reply.clone(),
                 lesson: false,
                 kind: "chat",
-                test: None,
             });
             if let Some(path) = st.log_path.clone() {
                 let line = format!(
@@ -1024,8 +863,6 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
         handle_learn_url(&state, &body, &client_ip)
     } else if method == "POST" && path == "/lesson" {
         handle_lesson(&state, &body, auth.as_deref(), &client_ip)
-    } else if method == "POST" && path == "/test/run" {
-        handle_test_run(&state, &body, auth.as_deref(), &client_ip)
     } else if method == "POST" && path == "/test" {
         handle_test(&state, &body, auth.as_deref(), &client_ip)
     } else {
@@ -1276,86 +1113,6 @@ mod tests {
         assert_eq!(st.messages.len(), 3);
         assert!(st.model.total_chars_learned() > 0);
         let _ = std::fs::remove_file(&path);
-    }
-
-    fn run_body(suite: &str, cases: &str) -> String {
-        format!("{{\"author\":\"kitt\",\"suite\":\"{}\",\"cases\":\"{}\"}}", json_escape(suite), json_escape(cases))
-    }
-
-    #[test]
-    fn t1_t6_test_run_publishes_details_and_never_learns() {
-        let path = std::env::temp_dir().join(format!("tazup_run_{}.jsonl", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let p = path.to_string_lossy().to_string();
-        let st = lesson_state(Some(p.clone()));
-        for _ in 0..3 { handle_lesson(&st, &lesson_body(), Some(&format!("Bearer {TOKEN}")), "1.2.3.4"); }
-        let cases = "exact|fn greet() {\\n    println!(\"good| morning\");\\n}\n\
-                     exact|fn greet() {\\n    println!(\"good| evening\");\\n}\n\
-                     contains|hello|hello";
-        let before = snapshot(&st);
-        let contexts = st.lock().unwrap().model.contexts();
-        let t0 = std::time::Instant::now();
-        let (code, out) = handle_test_run(&st, &run_body("greet", cases), Some(&format!("Bearer {TOKEN}")), "1.2.3.4");
-        assert_eq!(code, 200, "{out}");
-        assert!(out.contains("\"passed\":1") && out.contains("\"total\":3") && out.contains("\"learned\":false"), "{out}");
-        // T2: nothing learned.
-        let after = snapshot(&st);
-        assert_eq!((after.0, after.1, after.3), (before.0, before.1, before.3), "a test run must not teach");
-        assert_eq!(st.lock().unwrap().model.contexts(), contexts, "no association learned");
-        assert_eq!(after.2, before.2 + 4, "3 case messages + 1 summary");
-        // T1: details in /messages.
-        let (_, msgs) = handle(&st, "GET", "/messages", "", "127.0.0.1");
-        assert_eq!(msgs.matches("\"test\":{\"suite\":\"greet\"").count(), 3);
-        assert!(msgs.contains("\"prompt\":\"fn greet() {\\n    println!(\\\"good\"") && msgs.contains("\"completion\":\" morning\\\");\\n}\""));
-        assert!(msgs.contains("\"verdict\":\"pass\"") && msgs.contains("\"verdict\":\"fail\"") && msgs.contains("test greet: 1/3"));
-        // T2: identical on a second run.
-        handle_test_run(&st, &run_body("greet", cases), Some(&format!("Bearer {TOKEN}")), "1.2.3.4");
-        let st2 = st.lock().unwrap();
-        let c: Vec<String> = st2.messages.iter().filter_map(|m| m.test.as_ref().map(|t| t.completion.clone())).collect();
-        assert_eq!(c[..3], c[3..6], "same completions on rerun: nothing learned in between");
-        drop(st2);
-        // T6: cost.
-        assert!(t0.elapsed() < std::time::Duration::from_secs(4), "two 3-case runs took {:?}", t0.elapsed());
-        // T2: replay restores details, still never learned.
-        let log = std::fs::read_to_string(&path).unwrap();
-        assert!(!log.contains(TOKEN));
-        let mut fresh = State::new();
-        fresh.log_path = None;
-        fresh.replay_log(&p);
-        let replay_learned_lessons_only = fresh.model.total_chars_learned();
-        let mut lessons_only = State::new();
-        lessons_only.log_path = None;
-        let lessons: String = log.lines().filter(|l| !l.contains("\"kind\":\"test\"")).map(|l| format!("{l}\n")).collect();
-        let p2 = format!("{p}.lessons");
-        std::fs::write(&p2, lessons).unwrap();
-        lessons_only.replay_log(&p2);
-        assert_eq!(replay_learned_lessons_only, lessons_only.model.total_chars_learned(), "test lines teach nothing on replay");
-        assert_eq!(fresh.messages.iter().filter(|m| m.test.is_some()).count(), 6);
-        assert!(fresh.messages.iter().any(|m| m.test.as_ref().map_or(false, |t| t.pass && t.mode == "exact")));
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(&p2);
-    }
-
-    #[test]
-    fn t3_t4_test_run_auth_validation_and_status_shape() {
-        let st = lesson_state(None);
-        let keys = |s: &str| -> Vec<String> { s.split(",\"").map(|k| k.split('"').next().unwrap_or("").to_string()).collect() };
-        let (_, status_before) = handle(&st, "GET", "/status", "", "127.0.0.1");
-        let good = run_body("s", "first|hello|hello");
-        let disabled = Arc::new(Mutex::new({ let mut s = State::new(); s.lesson_token = None; s.log_path = None; s }));
-        assert_eq!(handle_test_run(&disabled, &good, Some(&format!("Bearer {TOKEN}")), "1.2.3.4").0, 403);
-        assert_eq!(handle_test_run(&st, &good, None, "1.2.3.4").0, 401);
-        assert_eq!(handle_test_run(&st, &good, Some("Bearer nope"), "1.2.3.4").0, 401);
-        let n = st.lock().unwrap().messages.len();
-        let many: String = (0..51).map(|i| format!("first|q{i}|a\n")).collect();
-        assert_eq!(handle_test_run(&st, &run_body("s", &many), Some(&format!("Bearer {TOKEN}")), "1.2.3.4").0, 400);
-        assert_eq!(handle_test_run(&st, &run_body("s", "first|only two"), Some(&format!("Bearer {TOKEN}")), "1.2.3.4").0, 400);
-        assert_eq!(handle_test_run(&st, &run_body("s", "guess|a|b"), Some(&format!("Bearer {TOKEN}")), "1.2.3.4").0, 400);
-        assert_eq!(st.lock().unwrap().messages.len(), n, "rejected runs append nothing");
-        assert_eq!(handle_test_run(&st, &good, Some(&format!("Bearer {TOKEN}")), "1.2.3.4").0, 200);
-        let (_, status_after) = handle(&st, "GET", "/status", "", "127.0.0.1");
-        assert_eq!(keys(&status_before), keys(&status_after), "/status keeps exactly its keys");
-        assert!(status_after.contains("\"tests\":2"));
     }
 
     #[test]
