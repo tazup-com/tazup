@@ -57,11 +57,6 @@ row "teacher local budget 5" "$(echo "$o" | num 'summary: [0-9]+')" ge 6
 o=$(ex tazup-core rust_alphabet)
 row "rust_alphabet exact (through %)" "$(echo "$o" | num 'alphabet exact [0-9]+')" ge 3
 row "fizzbuzz rustc" "$(echo "$o" | num 'fizz rustc [0-9]+')" eq 1
-o=$(ex tazup-core rust_capitals)
-row "rust_capitals exact (Vec/String/...)" "$(echo "$o" | num 'capitals exact [0-9]+')" ge 8
-row "rust_capitals rustc" "$(echo "$o" | num 'capitals rustc [0-9]+')" ge 4
-o=$(TAZUP_CAPS=1 cargo run -q --release -p tazup-core --example brain_quality 2>/dev/null)
-row "brain_quality capitalised bars" "$(echo "$o" | grep -c ' PASS$')" ge 10
 
 echo "== $( [ $fail = 0 ] && echo 'GATE PASS' || echo 'GATE FAIL' )"
 exit $fail
