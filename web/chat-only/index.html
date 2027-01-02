@@ -42,7 +42,8 @@ async function refresh(){
    rev.slice(0,shown).map(render).join("")+
    (rev.length>shown?`<button type="button" onclick="showMore()">Show more (${rev.length-shown} older messages)</button>`:"")
    :"<p>No public conversations yet. Be the first teacher.</p>";
-  document.getElementById("status").textContent=`characters learned: ${s.total_chars_learned.toLocaleString()} · contexts: ${s.contexts.toLocaleString()} · messages: ${s.messages} · nodes provisioned: ${s.nodes} · test credits issued: ${(s.total_issued_micro/1e6).toFixed(2)} · books balance: ${s.books_balance?'yes':'NO'}`;
+  document.getElementById("status").textContent=`characters learned: ${s.total_chars_learned.toLocaleString()} · contexts: ${s.contexts.toLocaleString()} · messages: ${s.messages} · nodes provisioned: ${s.nodes} · test credits issued: ${(s.total_issued_micro/1e6).toFixed(2)} · books balance: ${s.books_balance?'yes':'NO'} · backend ${s.backend_version||''}`;
+  if(s.deploy)document.getElementById('deploy-stamp').textContent='deploy '+s.deploy+' (canonical, from backend)';
  }catch(e){document.getElementById("messages").textContent="Waking up… (API not reachable yet)";}
 }
 document.getElementById("chat-form").addEventListener("submit",async ev=>{

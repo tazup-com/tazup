@@ -28,7 +28,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use tazup_core::{HybridModel, LearningEvent, Model};
-use tazup_ledger::Ledger;
+use tazup_ledger::{Entry, Ledger};
 
 /// Test-credit price of one chat message: 0.001 credits.
 const CHAT_COST_MICRO: i64 = 1_000;
@@ -55,6 +55,8 @@ struct State {
     nodes: HashMap<String, String>, // node_id -> last heartbeat JSON summary
     rate: HashMap<String, Vec<u64>>, // ip -> recent action timestamps (anti-poisoning v0)
     log_path: Option<String>,
+    ledger_path: Option<String>,
+    deploy: String,
     /// Lesson token (TAZUP_LESSON_TOKEN). None = /lesson disabled.
     lesson_token: Option<String>,
 }
@@ -69,6 +71,8 @@ impl State {
             nodes: HashMap::new(),
             rate: HashMap::new(),
             log_path: std::env::var("TAZUP_CHAT_LOG").ok(),
+            ledger_path: std::env::var("TAZUP_LEDGER_LOG").ok().or_else(|| std::env::var("TAZUP_CHAT_LOG").ok().map(|p| format!("{p}.ledger"))),
+            deploy: std::env::var("TAZUP_DEPLOY").unwrap_or_else(|_| "dev".into()),
             lesson_token: std::env::var("TAZUP_LESSON_TOKEN").ok().filter(|t| !t.is_empty()),
         };
         // Seed text so the first visitor meets something that can babble.
@@ -85,6 +89,9 @@ impl State {
         // small append per message, never a whole-state rewrite.
         if let Some(path) = s.log_path.clone() {
             s.replay_log(&path);
+        }
+        if let Some(path) = s.ledger_path.clone() {
+            s.replay_ledger(&path);
         }
         s
     }
@@ -120,6 +127,39 @@ impl State {
                     s.messages.push(Message { seq, ts, author, text, reply, lesson });
                 }
             }
+        }
+    }
+}
+
+
+impl State {
+    fn replay_ledger(&mut self, path: &str) {
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            for line in contents.lines() {
+                let memo = json_string_field(line, "memo").unwrap_or_default();
+                // entries encoded "account=amount;account=amount"
+                let enc = json_string_field(line, "entries").unwrap_or_default();
+                let entries: Vec<Entry> = enc.split(';').filter_map(|e| {
+                    let (a, v) = e.rsplit_once('=')?;
+                    Some(Entry::new(a, v.parse().ok()?))
+                }).collect();
+                if entries.len() >= 2 { let _ = self.ledger.post(&memo, entries); }
+            }
+        }
+    }
+    fn post_ledger(&mut self, memo: &str, entries: Vec<Entry>) -> u64 {
+        match self.ledger.post(memo, entries.clone()) {
+            Ok(id) => {
+                if let Some(path) = self.ledger_path.clone() {
+                    let enc = entries.iter().map(|e| format!("{}={}", e.account, e.amount_micro)).collect::<Vec<_>>().join(";");
+                    let line = format!("{{\"memo\":\"{}\",\"entries\":\"{}\"}}\n", json_escape(memo), json_escape(&enc));
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                        let _ = f.write_all(line.as_bytes());
+                    }
+                }
+                id
+            }
+            Err(_) => 0,
         }
     }
 }
@@ -448,14 +488,16 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             format!(
                 "{{\"name\":\"tazup-incubator\",\"version\":\"0.1.0\",\"pre_alpha\":true,\
                  \"total_chars_learned\":{},\"contexts\":{},\"messages\":{},\"events\":{},\
-                 \"nodes\":{},\"total_issued_micro\":{},\"books_balance\":{}}}",
+                 \"nodes\":{},\"total_issued_micro\":{},\"books_balance\":{},\"deploy\":\"{}\",\"backend_version\":\"deploy-{}\"}}",
                 st.model.total_chars_learned(),
                 st.model.contexts(),
                 st.messages.len(),
                 st.events.len(),
                 st.nodes.len(),
                 st.ledger.total_issued_micro(),
-                st.ledger.books_balance()
+                st.ledger.books_balance(),
+                json_escape(&st.deploy),
+                json_escape(&st.deploy)
             ),
         ),
         ("GET", "/messages") => {
@@ -625,10 +667,10 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 eprintln!("[chat] ts={ts} ip={client_ip} author={author} chars={}", text.chars().count());
             }
             let account = format!("user:{author}");
-            let tx = st
-                .ledger
-                .charge_usage(&account, CHAT_COST_MICRO, "chat usage (test credits)")
-                .unwrap_or(0);
+            let tx = st.post_ledger("chat usage (test credits)", vec![
+                Entry::new(&account, -CHAT_COST_MICRO),
+                Entry::new(tazup_ledger::USAGE_ACCOUNT, CHAT_COST_MICRO),
+            ]);
             (
                 200,
                 format!(
@@ -656,10 +698,10 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 format!("cpu {cpu}% ram {ram} MB"),
             );
             let account = format!("node:{node_id}");
-            let tx = st
-                .ledger
-                .award_test_credits(&account, HEARTBEAT_AWARD_MICRO, "node heartbeat (test credits)")
-                .unwrap_or(0);
+            let tx = st.post_ledger("node heartbeat (test credits)", vec![
+                Entry::new(&account, HEARTBEAT_AWARD_MICRO),
+                Entry::new(tazup_ledger::ISSUANCE_ACCOUNT, -HEARTBEAT_AWARD_MICRO),
+            ]);
             (
                 200,
                 format!(
