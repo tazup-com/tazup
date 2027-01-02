@@ -56,3 +56,15 @@ adds one symbol, keeps binding identity, and makes exact code replay automatic. 
 1. C vs A: do you agree that binding identity outweighs A's simplicity?
 2. Should live chat keep folding case for binding (C does) while replay becomes case-aware? Proposed: yes.
 3. Non-ASCII letters stay unrepresentable (read as space), as today. Separate question.
+
+## Review (Kitt, issue #4): option C approved to build offline
+Answers: C over A; live chat keeps folding case for binding while replay becomes case-aware; non-ASCII
+out of scope. Bars K1-K6 accepted as declared. Additions for the build PR: unit tests for decoder edge
+cases (trailing shift, shift before a non-letter, double shift, all-caps round trip), and a statement
+of the replay effect on the live log's existing capitals before any deploy.
+
+## Baselines (main c391dab), measured before the brain change
+- K1 `rust_capitals`: exact 1/10, rustc 0/5 (every program: "cannot find type `vec`/`string`/...").
+- K2 `TAZUP_CAPS=1` brain_quality / fresh / cue_gating: identical to lowercase (10/10, 10/10, worst 19/20
+  everywhere). Trivially so today, because the brain folds case; K2 requires it to stay identical.
+  Scoring in these harnesses is now case-insensitive (same results in lowercase mode).

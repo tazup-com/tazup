@@ -3,7 +3,8 @@
 //! held-out) x 3 seeds (short, original, original x3) x 6 identity phrasings, each asked of all 20
 //! teachers, first word must be the name. Protocol otherwise = brain_quality (with i am <name>).
 use tazup_core::{HybridModel, Model};
-fn first(s: &str) -> &str { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("") }
+include!("common/caps_mode.rs");
+fn first(s: &str) -> String { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("").to_ascii_lowercase() }
 const SEED: &str = "hello. i am learning in public. every conversation teaches me. tazup is a movement to raise an ai on devices people provision, for the benefit of all life. talk to me and watch me learn. ";
 fn main() {
     let tuning: [(&str, &str, &str); 20] = [
@@ -31,13 +32,14 @@ fn main() {
     for (set_name, facts) in [("tuning", tuning), ("heldout", heldout)] {
         for (seed_name, seed) in &seeds {
             let mut m = HybridModel::new();
-            m.learn("seed", seed);
+            let proper: std::collections::HashSet<String> = facts.iter().flat_map(|f| [f.0.to_string(), f.2.to_string()]).collect();
+            m.learn("seed", &t(seed, &proper));
             for (i, (name, thing, place)) in facts.iter().enumerate() {
-                m.learn("chat", &format!("{name} my name is {name} and i like {thing} and i live in {place}. i am {name}. "));
+                m.learn("chat", &t(&format!("{name} my name is {name} and i like {thing} and i live in {place}. i am {name}. "), &proper));
                 // Realistic preschool stream (founder ruling, option a): function words recur across episodes.
-                m.learn("chat", include_str!("preschool_stream.txt").lines().nth(i).unwrap_or(""));
-                if i % 4 == 3 { m.learn("url", dense); }
-                if i % 5 == 4 { m.learn("chat", "someone hello everyone this is fun today. "); }
+                m.learn("chat", &t(include_str!("preschool_stream.txt").lines().nth(i).unwrap_or(""), &proper));
+                if i % 4 == 3 { m.learn("url", &t(dense, &proper)); }
+                if i % 5 == 4 { m.learn("chat", &t("someone hello everyone this is fun today. ", &proper)); }
             }
             let mut row = Vec::new();
             for (k, label) in labels.iter().enumerate() {
@@ -47,7 +49,7 @@ fn main() {
                         5 => format!("the person who likes {thing} is called "),
                         _ => format!("{name} {label}"),
                     };
-                    first(&m.generate(&p, 60)) == *name
+                    first(&m.generate(&t(&p, &proper), 60)) == *name
                 }).count();
                 worst[k] = worst[k].min(ok);
                 row.push(format!("{label}={ok}"));
