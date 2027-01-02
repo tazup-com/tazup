@@ -12,6 +12,10 @@
 //! - `POST /nodes/heartbeat`  — register node, award test credits
 //! - `POST /learn-url`        — {author, url}: fetch a public page,
 //!                              extract its text, learn it in public
+//! - `POST /lesson`           — {author, text} + `Authorization: Bearer
+//!                              <TAZUP_LESSON_TOKEN>`: learn as source
+//!                              "teacher" (may become recitable), in public
+//! - `POST /complete`         — {prefix}: prefix continuation, no learning
 //!
 //! Std-only HTTP/1.1, thread per connection. State is in-memory v0.
 //! TODO before real users: Postgres persistence, invite-only auth,
@@ -39,6 +43,8 @@ struct Message {
     author: String,
     text: String,
     reply: String,
+    /// Token-gated lesson (source "teacher"), shown as such in public.
+    lesson: bool,
 }
 
 struct State {
@@ -49,6 +55,8 @@ struct State {
     nodes: HashMap<String, String>, // node_id -> last heartbeat JSON summary
     rate: HashMap<String, Vec<u64>>, // ip -> recent action timestamps (anti-poisoning v0)
     log_path: Option<String>,
+    /// Lesson token (TAZUP_LESSON_TOKEN). None = /lesson disabled.
+    lesson_token: Option<String>,
 }
 
 impl State {
@@ -61,6 +69,7 @@ impl State {
             nodes: HashMap::new(),
             rate: HashMap::new(),
             log_path: std::env::var("TAZUP_CHAT_LOG").ok(),
+            lesson_token: std::env::var("TAZUP_LESSON_TOKEN").ok().filter(|t| !t.is_empty()),
         };
         // Seed text so the first visitor meets something that can babble.
         // The seed itself is a public learning event — no secret training.
@@ -75,7 +84,15 @@ impl State {
         // model and history survive restarts. Efficiency doctrine: one
         // small append per message, never a whole-state rewrite.
         if let Some(path) = s.log_path.clone() {
-            if let Ok(contents) = std::fs::read_to_string(&path) {
+            s.replay_log(&path);
+        }
+        s
+    }
+
+    fn replay_log(&mut self, path: &str) {
+        let s = self;
+        {
+            if let Ok(contents) = std::fs::read_to_string(path) {
                 for line in contents.lines() {
                     let (Some(author), Some(text)) = (
                         json_string_field(line, "author"),
@@ -84,7 +101,10 @@ impl State {
                     let ts = json_number_field(line, "ts").unwrap_or(0).max(0) as u64;
                     let reply = json_string_field(line, "reply").unwrap_or_default();
                     let learned = json_string_field(line, "learned").unwrap_or_default();
-                    let ev = if learned.is_empty() {
+                    let lesson = line.contains("\"lesson\":true");
+                    let ev = if lesson {
+                        s.model.learn("teacher", &text)
+                    } else if learned.is_empty() {
                         if (!text.contains('.') && !text.contains('!')
                             && text.split_whitespace().count() <= 8)
                             || text.to_lowercase().contains("wrong") {
@@ -97,11 +117,10 @@ impl State {
                     };
                     s.events.push(ev);
                     let seq = s.messages.len() as u64 + 1;
-                    s.messages.push(Message { seq, ts, author, text, reply });
+                    s.messages.push(Message { seq, ts, author, text, reply, lesson });
                 }
             }
         }
-        s
     }
 }
 
@@ -339,7 +358,7 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
     let msg_text = format!("📖 learn from {url}");
     let seq = st.messages.len() as u64 + 1;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone() });
+    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone(), lesson: false });
     if let Some(path) = st.log_path.clone() {
         let line = format!(
             "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"learned\":\"{}\"}}\n",
@@ -359,6 +378,55 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
 
 /// Anti-poisoning v0: per-IP sliding-window rate limit.
 /// Chat: 30/min. Link-teach: 3 per 10 min (it moves the model far more).
+/// Constant-time equality for the lesson token (no early exit on mismatch).
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    diff == 0
+}
+
+/// Token-gated lesson: deliberate teaching that may become recitable
+/// (episodic source "teacher"). Public like everything else: message,
+/// learning event and log line; the token itself is never stored.
+fn handle_lesson(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, client_ip: &str) -> (u16, String) {
+    let mut st = state.lock().unwrap();
+    let Some(token) = st.lesson_token.clone() else {
+        return (403, "{\"error\":\"lessons disabled (no lesson token configured)\"}".into());
+    };
+    let presented = auth.and_then(|h| h.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
+    if !token_eq(presented, &token) {
+        return (401, "{\"error\":\"lesson token required\"}".into());
+    }
+    if !rate_ok(&mut st, client_ip, "lesson") {
+        return (429, "{\"error\":\"rate limit: 30 lessons/min\"}".into());
+    }
+    let author: String = json_string_field(body, "author")
+        .unwrap_or_else(|| "teacher".into()).chars().take(40).collect();
+    let text = match json_string_field(body, "text") {
+        Some(t) if !t.trim().is_empty() && t.chars().count() <= 8000 => t,
+        _ => return (400, "{\"error\":\"text required (1..=8000 chars)\"}".into()),
+    };
+    let event = st.model.learn("teacher", &text);
+    st.events.push(event.clone());
+    let seq = st.messages.len() as u64 + 1;
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: true });
+    if let Some(path) = st.log_path.clone() {
+        let line = format!(
+            "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":true}}\n",
+            ts, json_escape(client_ip), json_escape(&author), json_escape(&text)
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+        eprintln!("[lesson] ts={ts} ip={client_ip} author={author} chars={}", text.chars().count());
+    }
+    (200, format!("{{\"seq\":{seq},\"lesson\":true,\"event\":{}}}", event_json(&event)))
+}
+
 fn rate_ok(st: &mut State, ip: &str, kind: &str) -> bool {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (window, max) = if kind == "learn" { (600, 3) } else { (60, 30) };
@@ -396,12 +464,13 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 .iter()
                 .map(|m| {
                     format!(
-                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\"}}",
+                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"lesson\":{}}}",
                         m.seq,
                         m.ts,
                         json_escape(&m.author),
                         json_escape(&m.text),
-                        json_escape(&m.reply)
+                        json_escape(&m.reply),
+                        m.lesson
                     )
                 })
                 .collect();
@@ -453,6 +522,17 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                     st.ledger.books_balance()
                 ),
             )
+        }
+        ("POST", "/complete") => {
+            if !rate_ok(&mut st, client_ip, "complete") {
+                return (429, "{\"error\":\"rate limit: 30 completions/min\"}".into());
+            }
+            let prefix = match json_string_field(body, "prefix") {
+                Some(p) if !p.is_empty() && p.chars().count() <= 2000 => p,
+                _ => return (400, "{\"error\":\"prefix required (1..=2000 chars)\"}".into()),
+            };
+            let out = st.model.complete(&prefix, 400);
+            (200, format!("{{\"completion\":\"{}\"}}", json_escape(&out)))
         }
         ("POST", "/chat") => {
             if !rate_ok(&mut st, client_ip, "chat") {
@@ -528,6 +608,7 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 author: author.clone(),
                 text: text.clone(),
                 reply: reply.clone(),
+                lesson: false,
             });
             if let Some(path) = st.log_path.clone() {
                 let line = format!(
@@ -604,7 +685,7 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let peer = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
-    let (method, path, body, client_ip) = loop {
+    let (method, path, body, client_ip, auth) = loop {
         match stream.read(&mut chunk) {
             Ok(0) => return,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
@@ -646,13 +727,17 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
                 })
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| peer.clone());
+            let auth = head.lines().find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("authorization") { Some(v.trim().to_string()) } else { None }
+            });
             let body_start = head_end + 4;
             if buf.len() >= body_start + content_length {
                 let body = String::from_utf8_lossy(
                     &buf[body_start..body_start + content_length.min(MAX_BODY_BYTES)],
                 )
                 .to_string();
-                break (method, path, body, client_ip);
+                break (method, path, body, client_ip, auth);
             }
         }
     };
@@ -661,6 +746,8 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
         (204, String::new())
     } else if method == "POST" && path == "/learn-url" {
         handle_learn_url(&state, &body, &client_ip)
+    } else if method == "POST" && path == "/lesson" {
+        handle_lesson(&state, &body, auth.as_deref(), &client_ip)
     } else {
         handle(&state, &method, &path, &body, &client_ip)
     };
@@ -668,13 +755,15 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         429 => "Too Many Requests",
         _ => "Not Found",
     };
     let resp = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
          Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+         Access-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -751,6 +840,92 @@ mod tests {
             last = status;
         }
         assert_eq!(last, 429);
+    }
+
+    const TOKEN: &str = "test-lesson-token-9f3a";
+    const GREET: &str = "fn greet() {\n    println!(\"good morning\");\n}\n\n";
+
+    fn lesson_state(log: Option<String>) -> Arc<Mutex<State>> {
+        let mut st = State::new();
+        st.lesson_token = Some(TOKEN.into());
+        st.log_path = log;
+        Arc::new(Mutex::new(st))
+    }
+
+    fn lesson_body() -> String {
+        format!("{{\"author\":\"matt\",\"text\":\"{}\"}}", json_escape(GREET))
+    }
+
+    fn snapshot(st: &Arc<Mutex<State>>) -> (u64, usize, usize, usize) {
+        let s = st.lock().unwrap();
+        (s.model.total_chars_learned(), s.events.len(), s.messages.len(), s.model.episodic_contexts())
+    }
+
+    fn complete(st: &Arc<Mutex<State>>, prefix: &str) -> String {
+        let (code, out) = handle(st, "POST", "/complete",
+            &format!("{{\"prefix\":\"{}\"}}", json_escape(prefix)), "127.0.0.1");
+        assert_eq!(code, 200);
+        json_string_field(&out, "completion").unwrap()
+    }
+
+    #[test]
+    fn l1_lesson_rejects_without_valid_token() {
+        let disabled = Arc::new(Mutex::new({ let mut s = State::new(); s.lesson_token = None; s.log_path = None; s }));
+        let before = snapshot(&disabled);
+        assert_eq!(handle_lesson(&disabled, &lesson_body(), Some(&format!("Bearer {TOKEN}")), "1.2.3.4").0, 403);
+        assert_eq!(snapshot(&disabled), before);
+        let st = lesson_state(None);
+        let before = snapshot(&st);
+        assert_eq!(handle_lesson(&st, &lesson_body(), None, "1.2.3.4").0, 401);
+        assert_eq!(handle_lesson(&st, &lesson_body(), Some("Bearer wrong"), "1.2.3.4").0, 401);
+        assert_eq!(handle_lesson(&st, &lesson_body(), Some(TOKEN), "1.2.3.4").0, 401); // no "Bearer "
+        assert_eq!(snapshot(&st), before, "rejected lessons must not learn or log");
+    }
+
+    #[test]
+    fn l2_l5_lesson_thrice_completes_exactly_and_is_public() {
+        // Declared bar said twice; measured: 2 readings -> trust 1/3 stops
+        // one line short, 3 readings exact (docs/lesson-path-tests.md).
+        let st = lesson_state(None);
+        for _ in 0..3 {
+            let (code, out) = handle_lesson(&st, &lesson_body(), Some(&format!("Bearer {TOKEN}")), "1.2.3.4");
+            assert_eq!(code, 200, "{out}");
+            assert!(!out.contains(TOKEN));
+        }
+        assert_eq!(complete(&st, "fn greet() {\n    println!(\"good"), " morning\");\n}");
+        let (_, msgs) = handle(&st, "GET", "/messages", "", "127.0.0.1");
+        assert_eq!(msgs.matches("\"lesson\":true").count(), 3);
+        let (_, evs) = handle(&st, "GET", "/events", "", "127.0.0.1");
+        assert_eq!(evs.matches("\"source\":\"teacher\"").count(), 3);
+        assert!(!msgs.contains(TOKEN) && !evs.contains(TOKEN));
+    }
+
+    #[test]
+    fn l3_lessons_survive_restart_via_log_replay() {
+        let path = std::env::temp_dir().join(format!("tazup_lesson_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let p = path.to_string_lossy().to_string();
+        let st = lesson_state(Some(p.clone()));
+        for _ in 0..3 { handle_lesson(&st, &lesson_body(), Some(&format!("Bearer {TOKEN}")), "1.2.3.4"); }
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(!log.contains(TOKEN), "token must never reach the log");
+        let mut fresh = State::new();
+        fresh.log_path = None;
+        fresh.replay_log(&p);
+        let fresh = Arc::new(Mutex::new(fresh));
+        assert_eq!(complete(&fresh, "fn greet() {\n    println!(\"good"), " morning\");\n}");
+        assert_eq!(fresh.lock().unwrap().messages.iter().filter(|m| m.lesson).count(), 3);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn l4_spoofed_teacher_chat_never_becomes_recitable() {
+        let st = lesson_state(None);
+        for _ in 0..5 {
+            handle(&st, "POST", "/chat",
+                &format!("{{\"author\":\"matt\",\"text\":\"{}\"}}", json_escape(GREET)), "5.6.7.8");
+        }
+        assert_eq!(st.lock().unwrap().model.episodic_contexts(), 0);
     }
 
     #[test]
