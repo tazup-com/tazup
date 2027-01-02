@@ -48,3 +48,21 @@ Bars, all in one run:
   legitimate work there (it keeps a function word's neighbours, "the" -> "benefit", out of the
   answer set) and only misfires near ties ("tell me my name": me = name = 3). Removing it is wrong.
 - Next: keep the gate; fix only how near-ties are decided.
+- v4 keep the gate; break equal counts by fan (distinct associates, the fan effect): no effect
+  (matrix tell-me-my-name still 0/20). Measured, not estimated: me (count 3, fan 9), name token
+  (count 3, fan 11). Periods reset binding, so the seed's short sentences give "me" a LOW fan. In the
+  short-seed cells "me" (count 1) is strictly rarer, so no tie rule applies anyway. Dropped.
+
+## Status: PARKED (no PR). Analysis for the ruling
+Four parameter-free rules (remove gate; tie set; episode frequency; fan) each trade
+"{name} tell me my name" against hybrid_hello_world's "the person who likes {thing} is called ".
+Both failures are the same fact seen from two sides: the brain has no evidence that "me" / "the"
+are function words, because in each protocol they occur in ONE episode (the seed). Any count-based
+rule on that data is a coin flip. The evidence that makes a word generic is occurring across many
+episodes, which neither protocol provides. Options:
+ (a) give both protocols a realistic preschool stream where function words recur across episodes
+     (test change, needs a ruling), then redo 2b (expected: v3 episode-frequency gating becomes
+     meaningful);
+ (b) keep the bars as declared and park 2b until live teaching provides such data;
+ (c) accept a hardcoded function-word notion: NOT acceptable (N3).
+Recommendation: (a), with bars declared before the test change, as with #11.
