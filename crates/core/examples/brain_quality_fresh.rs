@@ -23,7 +23,7 @@ fn main() {
         // "i am <name>" form, so "who am i" has taught evidence.
         m.learn("chat", &format!("{name} my name is {name} and i like {thing} and i live in {place}. i am {name}. "));
         // Realistic preschool stream (founder ruling, option a): function words recur across episodes.
-        m.learn("chat", include_str!("data/preschool_stream.txt").lines().nth(i).unwrap_or(""));
+        m.learn("chat", include_str!("preschool_stream.txt").lines().nth(i).unwrap_or(""));
         if i % 4 == 3 { m.learn("url", dense); }
         if i % 5 == 4 { m.learn("chat", "someone hello everyone this is fun today. "); }
     }

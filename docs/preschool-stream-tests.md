@@ -3,7 +3,7 @@
 Founder ruling (Matt, via Kitt, issue #4): option (a). Give both test protocols a realistic preschool
 stream in which function words recur across episodes, bars first, then redo lane 2b.
 
-Stream (fixed now, committed with this file, never tuned): `crates/core/examples/data/preschool_stream.txt`,
+Stream (fixed now, committed with this file, never tuned): `crates/core/examples/preschool_stream.txt`,
 20 everyday sentences; "the", "me", "my", "you" recur across many episodes. It contains none of the
 test words (name, who, tell, know, like, live, am) and none of the fact words (checked by grep).
 
@@ -68,3 +68,13 @@ v3'sc is never worse than main and fixes do-you-know at 15-20 facts. At 5-10 fac
 questions: with so little data "me"/"you" are still rarer than the names in every count we keep. The
 declared bars pass, but this is a strict improvement, not a cure; the remaining cure is more episodes
 of everyday language (live teaching), not another counting rule.
+
+## Correction (Kitt's gate on #13): the stream file was not in git
+`.gitignore` has a bare `data/` rule, so `crates/core/examples/data/preschool_stream.txt` was silently
+ignored: it was in NO commit, including the bars commit 10d4f4e, although this doc said "committed
+with this file". My gates passed only because the file was on my disk. Fixed: moved to
+`crates/core/examples/preschool_stream.txt` (not ignored), include paths updated, verified from a clean
+clone. Content unchanged since it was written before any measurement; sha256
+99adc74c3f3d50f1a259ef90536705295b9d021f71621e5e3dafd68b939cc7e5. Git cannot prove that it predates
+the measurements, because it was never committed; its full text is listed in this doc's commit history
+from now on, and it contains none of the test words (grep in the declaration section).

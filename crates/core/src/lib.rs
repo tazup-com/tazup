@@ -1181,7 +1181,7 @@ mod hybrid_tests {
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
             tazup is a movement to raise an ai on devices people provision, \
             for the benefit of all life. talk to me and watch me learn. ");
-        let stream: Vec<&str> = include_str!("../examples/data/preschool_stream.txt").lines().collect();
+        let stream: Vec<&str> = include_str!("../examples/preschool_stream.txt").lines().collect();
         for (i, (name, thing)) in facts.iter().enumerate() {
             m.learn("teach", &format!(
                 "hello. my name is {name}. i am {name} and i like {thing}. nice to meet you. "
@@ -1370,7 +1370,7 @@ mod hybrid_tests {
             ("hamid","cartography","cairo"),("iris","stargazing","reykjavik"),("jonas","origami","kyoto"),("kira","pottery","santafe"),
             ("lucas","astronomy","atacama"),("mabel","sailing","auckland"),("nico","gardening","provence"),
             ("opal","photography","marrakech"),("pavel","baking","prague")];
-        let stream: Vec<&str> = include_str!("../examples/data/preschool_stream.txt").lines().collect();
+        let stream: Vec<&str> = include_str!("../examples/preschool_stream.txt").lines().collect();
         let mut m = HybridModel::new();
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
             tazup is a movement to raise an ai on devices people provision, \

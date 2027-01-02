@@ -4,7 +4,7 @@ use tazup_core::{HybridModel, Model};
 fn fw(s: &str) -> &str { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("") }
 fn main() {
     let facts = [("sela","bananas"),("tomas","volcanoes"),("priya","calligraphy"),("jonas","telescopes"),("mira","origami"),("kofi","drums"),("lena","glaciers"),("omar","saffron"),("ines","harbors"),("pavel","meteorites"),("noor","textiles"),("felix","astrolabes"),("alma","porcelain"),("rune","fjords"),("tara","monsoons"),("ivan","observatories"),("zoya","madrigals"),("hugo","canyons"),("elif","lighthouses"),("mateo","vineyards")];
-    let stream: Vec<&str> = include_str!("data/preschool_stream.txt").lines().collect();
+    let stream: Vec<&str> = include_str!("preschool_stream.txt").lines().collect();
     let mut m = HybridModel::new();
     m.learn("seed", "hello. i am learning in public. every conversation teaches me. tazup is a movement to raise an ai on devices people provision, for the benefit of all life. talk to me and watch me learn. ");
     for (i, (name, thing)) in facts.iter().enumerate() {
