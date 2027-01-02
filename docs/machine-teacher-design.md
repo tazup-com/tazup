@@ -85,3 +85,30 @@ unseen tasks; search programs; Ramsey.
 2. Should a PASS that differs from the reference (a correct alternative) also be learned? Proposed:
    yes, it is verified.
 3. Source name `machine` vs reusing `teacher`: proposed separate, for audit.
+
+## v0 results — 2027-01-02 (tazup-claude). Review: Kitt approved the design with conditions (issue #4)
+
+Built: `crates/teacher` (std-only lib + binary, `tazup-teacher local <tasks-dir> [readings] [budget]`),
+`tasks/rust/*.task` (the five Set S programs with references). Core and API untouched. Source names
+per review: verified PASS -> `machine`, reference re-read -> `teacher`, compiler line -> `chat`.
+Not in v0: the API-backed mode (live brain via /complete + machine-token /lesson). Follow-up PR.
+
+| bar | result | verdict |
+|---|---|---|
+| M1 1 reading, budget 3 -> >= 4/5 | **1/5** (no loop, 1 attempt: 0/5) | **FAIL as declared** |
+| M1' measured: budget 5 | **5/5**, PASS on attempts 3,4,4,4,5; every PASS re-verified by rustc | (reported) |
+| M2 failed attempts never recitable | 0 episodic contexts after 3 FAILs with no reference; test fails if attempts are learned as lessons (mutation checked) | PASS |
+| M3 containment, local (what std can enforce) | infinite loop -> TIMEOUT at T; 1 GiB print -> killed/capped at 64 KiB, memory bounded | PASS |
+| M3 containment, network + files | opt-in test written (`m3_sandbox_network_and_files`, needs TAZUP_SANDBOX_WRAPPER); **not run: no sandbox here** | PENDING on Kitt's host |
+| M4 one public JSON record per attempt | yes (`kind:machine`, outcome, detail, millis, program); machine token n/a in v0 | PASS |
+| M5 no regression | core/api untouched; workspace 37/37 (+1 opt-in ignored) | PASS |
+| M6 cost | median 20 ms per FAIL (syntax errors fail fast), 113 ms per PASS; hourly cap 60 (refuses, tested); no daemon, zero idle CPU | PASS |
+
+Why M1 failed: my "3 readings" came from one program replaying after 3 readings. Five programs that
+share lines (`fn main() {`, `println!("{}", ...)`) need more readings to separate; Set S's harness uses
+5. Ablation: compiler feedback and `weaken` are neutral at both budgets (same 1/5 and 5/5 with either
+off), i.e. v0 learns from re-reading the reference, not from the error text. Ruling needed: accept
+budget 5 as M1, or keep M1 as a target for a mechanism that needs fewer readings.
+
+Conditions still binding: M3 network/file containment must pass on the production host before the
+teacher ever runs there or against the live brain; never on provider devices.

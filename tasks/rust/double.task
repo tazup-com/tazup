@@ -1,0 +1,9 @@
+prefix fn double
+expect 42\n
+---
+fn double(x: i32) -> i32 {
+    x * 2
+}
+fn main() {
+    println!("{}", double(21));
+}
