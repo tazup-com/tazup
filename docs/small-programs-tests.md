@@ -27,3 +27,34 @@ Bars, all in one run:
 
 Alphabet finding (not addressed here): SYMBOLS lacks % \ ` ^ ~ @ $, so remainder (fizzbuzz),
 escapes and several operators are unwritable. Set S avoids them; follow-up item.
+
+## Results — 2027-01-02 (tazup-claude)
+
+Two changes, both required:
+1. Episode-anchored episodic context (core): besides the 4..24-symbol windows, lessons also key the
+   memory on a rolling hash of EVERY symbol since the episode began (start of a learn() call or a
+   prompt, or after a blank line). Consulted first; trust = repetition rule only (no length
+   discount), since an anchored match identifies the episode; ambiguous prefixes ("fn ma") show up
+   as disagreeing counts, i.e. low trust. Lesson-source only, like all episodic learning.
+2. Loop guard (decoder): a loop is k words repeated verbatim, separators included, with only
+   whitespace between the copies. The old guard compared word tokens with punctuation stripped, so
+   "(a: i32, b: i32) -> i32" was cut as a "i32 i32" loop.
+
+| bar | baseline f834642 | patched | verdict |
+|---|---|---|---|
+| S1 S-exact >= 8/10 | 1/10 | 10/10 | PASS |
+| S2 S-rustc >= 4/5 | 0/5 | 5/5 (9, 10, 120, true, 42) | PASS |
+| S3 F-shared >= 8/10 | 8/10 | 10/10 | PASS |
+| S3 rust_fresh / rust_completion / rustc hello | 8, 8, PASS | 10, 9 (ceiling: "fn main" ambiguous), PASS | PASS |
+| N1 brain_quality + fresh | 9/10 bars | identical | PASS |
+| N1 hello 20/20, preschool 4/6, retention 3/4 8/10 5/5 | | identical | PASS |
+| N2 surprise <= 5.4391 | 5.3891 | 5.3922 | PASS |
+| N4 footprint lesson x2 <= 105 B/char; chat 0 | ~70 | ~102; chat 0 | PASS (little margin) |
+| tests | 28 | 30/30 (+2, each verified to fail without its fix) | PASS |
+
+Ablation (Set S exact, rustc, F-shared, fresh): guard only 1/10, 0/5, 8/10, 8/10;
+anchor only 6/10, 1/5, 9/10, 9/10; both 10/10, 5/5, 10/10, 10/10.
+
+Costs, disclosed: one extra memory entry per lesson char (footprint ~70 -> ~102 B/char, just under
+the 105 bar); learn ~25 -> ~36 us/char (not barred). No chat cost (chat stores nothing).
+Alphabet gap (% \\ ` ^ ~ @ $) still open: fizzbuzz needs %.
