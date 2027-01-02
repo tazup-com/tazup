@@ -31,9 +31,13 @@ fn main() {
     let mut score = 0;
     for (q, expect) in qa {
         let a = m.generate(q, 100);
-        let ok = words(&a).iter().any(|w| *w == expect);
+        // First-answer scoring (Kitt 2027-01-01): the expected word must
+        // be in the reply's first clause (up to the first '.' or newline),
+        // not anywhere in a ramble.
+        let first_answer = a.split(|c| c == '.' || c == '\n').next().unwrap_or("");
+        let ok = words(first_answer).iter().any(|w| *w == expect);
         if ok { score += 1; }
         println!("{q:?} -> {a:?} expect-contains {expect} {}", if ok {"OK"} else {"MISS"});
     }
-    println!("preschool {score}/6 (contains-answer scoring)");
+    println!("preschool {score}/6 (first-answer scoring)");
 }
