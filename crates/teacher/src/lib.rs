@@ -173,7 +173,8 @@ pub fn verify(program: &str, expect: &str, limits: &Limits, workdir: &Path) -> O
     let bin = dir.join("p");
     let result = (|| {
         std::fs::write(&src, program).map_err(|_| Outcome::Refused("write failed"))?;
-        let mut rustc = Command::new("rustc");
+        // With a sandbox wrapper, compilation runs inside it too (M3: untrusted source).
+        let mut rustc = command(limits, Path::new("rustc"));
         rustc.args(["--edition", "2021", "-o"]).arg(&bin).arg(&src).current_dir(&dir);
         let c = run_limited(rustc, limits.compile_timeout, limits.max_output)
             .map_err(|_| Outcome::Refused("rustc unavailable"))?;
