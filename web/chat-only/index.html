@@ -36,7 +36,7 @@ function showMore(){shown+=50;refresh();}
 async function refresh(){
  try{
   const [m,s]=await Promise.all([fetch(API+"/messages").then(r=>r.json()),fetch(API+"/status").then(r=>r.json())]);
-  const render=x=>`<div class="msg"><span class="author">${esc(x.author)}</span> <span class="ts">${fmtTs(x.ts)}</span> ${esc(x.text)}<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div></div>`;
+  const render=x=>`<div class="msg"><span class="author">${esc(x.author)}</span> <span class="ts">${fmtTs(x.ts)}</span>${x.lesson?' <span class="ts">[lesson]</span>':''} ${esc(x.text)}${x.reply?`<div class="reply"><span class="author">tazup</span> ${esc(x.reply)}</div>`:''}</div>`;
   const rev=[...m.messages].reverse();
   document.getElementById("messages").innerHTML=rev.length?
    rev.slice(0,shown).map(render).join("")+
