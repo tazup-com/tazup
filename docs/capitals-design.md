@@ -68,3 +68,32 @@ of the replay effect on the live log's existing capitals before any deploy.
 - K2 `TAZUP_CAPS=1` brain_quality / fresh / cue_gating: identical to lowercase (10/10, 10/10, worst 19/20
   everywhere). Trivially so today, because the brain folds case; K2 requires it to stay identical.
   Scoring in these harnesses is now case-insensitive (same results in lowercase mode).
+
+## Results — option C built (tazup-claude)
+Change: SHIFT symbol U+21E7 appended (VOCAB 71). Uppercase ASCII input is SHIFT then the lowercase letter;
+SHIFT goes straight to the char layer (neither ends nor starts a word), so binding, partial words,
+episode frequencies and the slot cue see lowercase words exactly as before. The decoder folds SHIFT + a
+letter into one uppercase letter (`push_symbol`). Learn/surprise count SHIFT + letter as one character.
+
+| bar | baseline c391dab | option C | verdict |
+|---|---|---|---|
+| K1 rust_capitals exact >= 8/10, rustc >= 4/5 | 1/10, 0/5 | **10/10, 5/5** (Vec, String, Option/Some/None, Result/Ok/Err) | PASS |
+| K2 TAZUP_CAPS = lowercase, exact equality | identical | **every cell identical** (brain_quality, fresh, cue_gating matrix) | PASS |
+| K3 scripts/gate.sh (25 rows) | PASS | PASS | PASS |
+| K4 held-out surprise <= 5.4678 (5.4178 + 0.05) | 5.4178 | 5.4213 | PASS |
+| K5 logs with capitals replay | — | API unit test (author/text capitals, a Vec lesson) | PASS |
+| K6 learn <= +10% (<= 42.9 us/char), footprint <= +10% | 39.0, ~102 | 38.2, ~102 | PASS |
+| decoder edge cases (Kitt) | — | unit test: trailing shift, shift before non-letter/digit, double shift, all-caps MAX | PASS |
+| tests | 40 + 1 ignored | 43 + 1 ignored | PASS |
+
+Disclosed cost (prediction side only; binding is unaffected, K2): the char layer now distinguishes case.
+Probe (teaching text capitalised, then a held-out line): main 1.3448 bits/char for both the lowercase and
+the mixed-case line (main folds case); option C 1.7115 lowercase, 2.0110 mixed-case. A question whose
+case differs from how the brain was taught is now more surprising. This is the price of telling `Vec`
+from `vec`.
+
+Replay effect on the live log (Kitt's condition): the log stores raw text as typed; the live brain so
+far folded it. After deploy, replay learns every capital in the log as SHIFT + letter: binding/QA is
+unchanged (K2), code lessons with capitals become replayable, and prediction shifts as above. I cannot
+reach tazup.com from this session; to quantify on the host before deploy:
+`curl -s localhost:<port>/messages | python3 -c "import json,sys; m=json.load(sys.stdin)['messages']; t=''.join(x['text'] for x in m); print(len(m), sum(c.isupper() for c in t), len(t))"`
