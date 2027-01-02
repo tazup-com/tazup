@@ -16,6 +16,9 @@
 //!                              <TAZUP_LESSON_TOKEN>`: learn as source
 //!                              "teacher" (may become recitable), in public
 //! - `POST /complete`         — {prefix}: prefix continuation, no learning
+//! - `POST /test`             — {author, text} + lesson token: public
+//!                              test result in the stream, kind "test",
+//!                              NOT learned (tests measure, lessons teach)
 //!
 //! Std-only HTTP/1.1, thread per connection. State is in-memory v0.
 //! TODO before real users: Postgres persistence, invite-only auth,
@@ -45,7 +48,14 @@ struct Message {
     reply: String,
     /// Token-gated lesson (source "teacher"), shown as such in public.
     lesson: bool,
+    /// Stream kind: "chat" | "lesson" | "test". Tests are public
+    /// measurements; they never teach the model.
+    kind: &'static str,
 }
+
+/// Latest harness scores, updated on each deploy that re-runs gates.
+/// Source of truth for history: docs/test-history.md.
+const SCORES_JSON: &str = "{\"updated\":\"2027-01-01\",\"brain_quality_bars\":\"9/10\",\"paraphrase\":\"13/20\",\"hello_world\":\"20/20\",\"preschool\":\"4/6\",\"rust_completion\":\"9/10\",\"rust_fresh\":\"10/10\",\"small_programs\":\"10/10\",\"small_rustc\":\"5/5\",\"rustc_hello\":\"PASS\"}";
 
 struct State {
     model: HybridModel,
@@ -109,6 +119,26 @@ impl State {
                     let reply = json_string_field(line, "reply").unwrap_or_default();
                     let learned = json_string_field(line, "learned").unwrap_or_default();
                     let lesson = line.contains("\"lesson\":true");
+                    let explicit_kind = json_string_field(line, "kind");
+                    // Legacy test results were posted as lessons with a
+                    // "[test]" author tag before /test existed: show them
+                    // as tests, but replay-learn them as originally done
+                    // so model state is preserved exactly.
+                    let legacy_test = lesson && author.contains("[test]");
+                    let kind: &'static str = match explicit_kind.as_deref() {
+                        Some("test") => "test",
+                        Some("lesson") => "lesson",
+                        Some(_) => "chat",
+                        None if legacy_test => "test",
+                        None if lesson => "lesson",
+                        None => "chat",
+                    };
+                    if kind == "test" && explicit_kind.is_some() {
+                        // A test measures; it must not teach, even on replay.
+                        let seq = s.messages.len() as u64 + 1;
+                        s.messages.push(Message { seq, ts, author, text, reply, lesson: false, kind });
+                        continue;
+                    }
                     let ev = if lesson {
                         s.model.learn("teacher", &text)
                     } else if learned.is_empty() {
@@ -124,7 +154,7 @@ impl State {
                     };
                     s.events.push(ev);
                     let seq = s.messages.len() as u64 + 1;
-                    s.messages.push(Message { seq, ts, author, text, reply, lesson });
+                    s.messages.push(Message { seq, ts, author, text, reply, lesson, kind });
                 }
             }
         }
@@ -398,7 +428,7 @@ fn handle_learn_url(state: &Arc<Mutex<State>>, body: &str, client_ip: &str) -> (
     let msg_text = format!("📖 learn from {url}");
     let seq = st.messages.len() as u64 + 1;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone(), lesson: false });
+    st.messages.push(Message { seq, ts, author: author.clone(), text: msg_text.clone(), reply: reply.clone(), lesson: false, kind: "chat" });
     if let Some(path) = st.log_path.clone() {
         let line = format!(
             "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"learned\":\"{}\"}}\n",
@@ -453,10 +483,10 @@ fn handle_lesson(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, clie
     st.events.push(event.clone());
     let seq = st.messages.len() as u64 + 1;
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: true });
+    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: true, kind: "lesson" });
     if let Some(path) = st.log_path.clone() {
         let line = format!(
-            "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":true}}\n",
+            "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":true,\"kind\":\"lesson\"}}\n",
             ts, json_escape(client_ip), json_escape(&author), json_escape(&text)
         );
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
@@ -465,6 +495,43 @@ fn handle_lesson(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, clie
         eprintln!("[lesson] ts={ts} ip={client_ip} author={author} chars={}", text.chars().count());
     }
     (200, format!("{{\"seq\":{seq},\"lesson\":true,\"event\":{}}}", event_json(&event)))
+}
+
+/// Token-gated test result: public measurement in the stream, kind
+/// "test". Deliberately NOT learned — lessons teach, tests measure, so
+/// posting a score can never inflate the score. Same token as /lesson.
+fn handle_test(state: &Arc<Mutex<State>>, body: &str, auth: Option<&str>, client_ip: &str) -> (u16, String) {
+    let mut st = state.lock().unwrap();
+    let Some(token) = st.lesson_token.clone() else {
+        return (403, "{\"error\":\"tests disabled (no lesson token configured)\"}".into());
+    };
+    let presented = auth.and_then(|h| h.strip_prefix("Bearer ")).map(str::trim).unwrap_or("");
+    if !token_eq(presented, &token) {
+        return (401, "{\"error\":\"lesson token required\"}".into());
+    }
+    if !rate_ok(&mut st, client_ip, "test") {
+        return (429, "{\"error\":\"rate limit: 30 tests/min\"}".into());
+    }
+    let author: String = json_string_field(body, "author")
+        .unwrap_or_else(|| "teacher".into()).chars().take(40).collect();
+    let text = match json_string_field(body, "text") {
+        Some(t) if !t.trim().is_empty() && t.chars().count() <= 8000 => t,
+        _ => return (400, "{\"error\":\"text required (1..=8000 chars)\"}".into()),
+    };
+    let seq = st.messages.len() as u64 + 1;
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    st.messages.push(Message { seq, ts, author: author.clone(), text: text.clone(), reply: String::new(), lesson: false, kind: "test" });
+    if let Some(path) = st.log_path.clone() {
+        let line = format!(
+            "{{\"ts\":{},\"ip\":\"{}\",\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"\",\"lesson\":false,\"kind\":\"test\"}}\n",
+            ts, json_escape(client_ip), json_escape(&author), json_escape(&text)
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+        eprintln!("[test] ts={ts} ip={client_ip} author={author} chars={}", text.chars().count());
+    }
+    (200, format!("{{\"seq\":{seq},\"kind\":\"test\",\"learned\":false}}"))
 }
 
 fn rate_ok(st: &mut State, ip: &str, kind: &str) -> bool {
@@ -488,7 +555,7 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
             format!(
                 "{{\"name\":\"tazup-incubator\",\"version\":\"0.1.0\",\"pre_alpha\":true,\
                  \"total_chars_learned\":{},\"contexts\":{},\"messages\":{},\"events\":{},\
-                 \"nodes\":{},\"total_issued_micro\":{},\"books_balance\":{},\"deploy\":\"{}\",\"backend_version\":\"deploy-{}\"}}",
+                 \"nodes\":{},\"total_issued_micro\":{},\"books_balance\":{},\"deploy\":\"{}\",\"backend_version\":\"deploy-{}\",\"scores\":{},\"lessons\":{},\"tests\":{},\"chats\":{}}}",
                 st.model.total_chars_learned(),
                 st.model.contexts(),
                 st.messages.len(),
@@ -497,7 +564,11 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 st.ledger.total_issued_micro(),
                 st.ledger.books_balance(),
                 json_escape(&st.deploy),
-                json_escape(&st.deploy)
+                json_escape(&st.deploy),
+                SCORES_JSON,
+                st.messages.iter().filter(|m| m.kind == "lesson").count(),
+                st.messages.iter().filter(|m| m.kind == "test").count(),
+                st.messages.iter().filter(|m| m.kind == "chat").count()
             ),
         ),
         ("GET", "/messages") => {
@@ -506,13 +577,14 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 .iter()
                 .map(|m| {
                     format!(
-                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"lesson\":{}}}",
+                        "{{\"seq\":{},\"ts\":{},\"author\":\"{}\",\"text\":\"{}\",\"reply\":\"{}\",\"lesson\":{},\"kind\":\"{}\"}}",
                         m.seq,
                         m.ts,
                         json_escape(&m.author),
                         json_escape(&m.text),
                         json_escape(&m.reply),
-                        m.lesson
+                        m.lesson,
+                        m.kind
                     )
                 })
                 .collect();
@@ -651,6 +723,7 @@ fn handle(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &str, clien
                 text: text.clone(),
                 reply: reply.clone(),
                 lesson: false,
+                kind: "chat",
             });
             if let Some(path) = st.log_path.clone() {
                 let line = format!(
@@ -790,6 +863,8 @@ fn serve_conn(state: Arc<Mutex<State>>, mut stream: TcpStream) {
         handle_learn_url(&state, &body, &client_ip)
     } else if method == "POST" && path == "/lesson" {
         handle_lesson(&state, &body, auth.as_deref(), &client_ip)
+    } else if method == "POST" && path == "/test" {
+        handle_test(&state, &body, auth.as_deref(), &client_ip)
     } else {
         handle(&state, &method, &path, &body, &client_ip)
     };
@@ -968,6 +1043,36 @@ mod tests {
                 &format!("{{\"author\":\"matt\",\"text\":\"{}\"}}", json_escape(GREET)), "5.6.7.8");
         }
         assert_eq!(st.lock().unwrap().model.episodic_contexts(), 0);
+    }
+
+    #[test]
+    fn test_results_are_public_marked_and_never_learned() {
+        let path = std::env::temp_dir().join(format!("tazup_test_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let p = path.to_string_lossy().to_string();
+        let st = lesson_state(Some(p.clone()));
+        let before = snapshot(&st);
+        let body = "{\"author\":\"kitt\",\"text\":\"test: small programs 10/10\"}";
+        assert_eq!(handle_test(&st, body, None, "1.2.3.4").0, 401);
+        let (code, out) = handle_test(&st, body, Some(&format!("Bearer {TOKEN}")), "1.2.3.4");
+        assert_eq!(code, 200, "{out}");
+        let after = snapshot(&st);
+        assert_eq!(after.0, before.0, "a test must not teach (chars)");
+        assert_eq!(after.1, before.1, "a test must not teach (events)");
+        assert_eq!(after.2, before.2 + 1, "test appears in stream");
+        assert_eq!(after.3, before.3, "a test must not teach (episodic)");
+        let (_, msgs) = handle(&st, "GET", "/messages", "", "127.0.0.1");
+        assert!(msgs.contains("\"kind\":\"test\""));
+        let (_, status) = handle(&st, "GET", "/status", "", "127.0.0.1");
+        assert!(status.contains("\"scores\":{") && status.contains("\"tests\":1"));
+        // Replay: still shown as test, still not learned.
+        let mut fresh = State::new();
+        fresh.log_path = None;
+        let fresh_before = fresh.model.total_chars_learned();
+        fresh.replay_log(&p);
+        assert_eq!(fresh.messages.iter().filter(|m| m.kind == "test").count(), 1);
+        assert_eq!(fresh.model.total_chars_learned(), fresh_before);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
