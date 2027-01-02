@@ -21,3 +21,21 @@ Bars, all in one run:
 - N3 no word/cue literals.
 Honest caveat, stated before results: on realistic data "am" is frequent, so this failure is partly
 a small-data IDF artifact; the fix must not depend on "am" specifically.
+
+## Results — 2027-01-02 (tazup-claude): hypothesis REJECTED, no brain change proposed
+
+- Tie rule implemented and measured: paraphrase unchanged (13/20 both sets) and core unit test
+  hybrid_hello_world regressed (paraphrase 20/40). Reverted.
+- Diagnosis corrected: there is no tie. The name occurs twice per fact (author token + "my name is
+  X"), "am" once (seed only), so "am" is strictly the rarest cue and only its candidates
+  ("learning", "public") pass the rarest-support gate.
+- Evidence probe (10 facts, harness protocol, brain unchanged), "{name} who am i" first word = name:
+  | teaching | who-am-i |
+  |---|---|
+  | as declared ("my name is X ...") | 0/10 |
+  | + frequent "i am happy today and i am here" chatter | 2/10 |
+  | + "i am X." in each fact (hello_world already teaches this form) | 10/10 |
+- Conclusion: the set never teaches any link between "who am i" and a name; the only "i am ..." the
+  brain has seen is the seed's "i am learning", and it answers from that. Passing A1 as declared
+  would need a prior the data does not contain (a hardcoded synonymy), which N3 forbids.
+- A1 FAIL (13/20 both sets). No PR. Ruling requested on issue #4.
