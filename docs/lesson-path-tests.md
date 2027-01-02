@@ -26,3 +26,24 @@ Bars (api unit tests, `cargo test -p tazup-api`, plus core harnesses):
 - N1 every core harness and core unit test identical to 7f93211 (core untouched);
   existing api tests pass.
 - N2 token never appears in /messages, /events, the log, or any response body.
+
+## Results — 2027-01-01 (tazup-claude)
+
+| bar | result | verdict |
+|---|---|---|
+| L1 no token 403; missing/wrong/"no Bearer" 401; nothing learned/logged | as specified | PASS |
+| L2 program sent **twice** -> exact /complete | stops one line short: `" morning\");"` | **FAIL** |
+| L2' (measured) sent 3x -> exact | `" morning\");\n}"` | pass |
+| L3 restart replay -> same completion, lesson:true restored | pass at 3x; fails at 2x like L2 | **FAIL as declared** |
+| L4 spoofed teacher on /chat, 5x -> 0 episodic contexts | 0 | PASS |
+| L5 lessons in /messages (lesson:true) and /events (source teacher) | yes | PASS |
+| N1 core untouched; all core harnesses identical to 7f93211; api tests | identical; workspace 26/26 | PASS |
+| N2 token absent from /messages, /events, log, responses, server stderr | absent (unit + e2e) | PASS |
+
+Why L2 fails at 2: episodic trust after 2 identical readings is (2-1)/(2+1) = 1/3 (PR #2 rule).
+At ";\n" the char layer prefers '\n' 0.48 over '}' 0.39 (lessons end with a blank line),
+so the decoder hits its blank-line stop one line early. 1 reading: stops after "morning";
+3+ readings: exact. I did not change the trust rule to meet my own bar.
+
+HTTP e2e (release binary): 401/401 without/with wrong token, 200 x3, /complete exact,
+restart replay exact, 403 with token unset, token count in log and stderr = 0.
