@@ -452,6 +452,9 @@ pub struct HybridModel {
     /// Chatter, quizzes and URLs still teach the char and binding layers.
     episodic_sources: Vec<String>,
     epi_learning: bool,
+    /// Decoding a reply to a finished turn (generate) vs continuing a
+    /// prefix (complete). Pattern completion applies only when answering.
+    answering: bool,
     prediction: [f64; VOCAB],
     step_count: u64,
     assoc: HashMap<String, HashMap<String, f64>>,
@@ -488,6 +491,7 @@ impl HybridModel {
             hist: Vec::new(),
             episodic_sources: vec!["teacher".to_string()],
             epi_learning: false,
+            answering: false,
             prediction: [1.0 / VOCAB as f64; VOCAB],
             step_count: 0,
             assoc: HashMap::new(),
@@ -819,6 +823,28 @@ impl HybridModel {
                     .filter(|w| self.assoc_dir.contains_key(*w));
                 if let Some(sw) = slot {
                     if !cues.iter().any(|(c, _)| *c == sw) { cues.push((sw, self.token_pos - 1)); }
+                    // Pattern completion: if the slot word has a learned
+                    // successor that is not in the prompt ("live" -> "in"),
+                    // the strongest one also acts as the slot cue — the
+                    // brain imagines "where do i live in _". Answering a
+                    // chat turn only: when continuing a prefix (code), the
+                    // predictable successor is the next thing to write.
+                    // Only a predictable successor completes the pattern: it
+                    // must carry the majority of the slot word's successor
+                    // weight ("live" -> "in"; "like" -> 20 different things
+                    // has no majority, so nothing is imagined).
+                    let completed = self.assoc_dir.get(sw).and_then(|d| {
+                        let total: f64 = d.values().sum();
+                        d.iter()
+                            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap().then_with(|| b.0.cmp(a.0)))
+                            .filter(|(_, v)| **v * 2.0 > total)
+                            .filter(|(w, _)| self.assoc_dir.contains_key(*w))
+                            .filter(|(w, _)| !self.recent.iter().any(|(r, _)| r == *w))
+                            .map(|(w, _)| w)
+                    });
+                    if let Some(cw) = completed.filter(|_| self.answering) {
+                        if !cues.iter().any(|(c, _)| *c == cw) { cues.push((cw, self.token_pos - 1)); }
+                    }
                 }
                 let rarest = cues.first().map(|c| c.0.as_str());
                 for (cue, cue_pos) in cues {
@@ -961,6 +987,7 @@ impl HybridModel {
         // the live learning state.
         let mut m = self.clone();
         m.begin_context();
+        m.answering = turn_end;
         for c in seed.chars() {
             m.absorb_char(c, false);
         }
@@ -1202,6 +1229,39 @@ mod hybrid_tests {
         let place = facts.iter().filter(|(n, _, p)| fw(&m.generate(&format!("my name is {n} and i live in "), 40)) == Some(*p)).count();
         let thing = facts.iter().filter(|(n, t, _)| fw(&m.generate(&format!("my name is {n} and i like "), 40)) == Some(*t)).count();
         assert!(place >= 9 && thing >= 9, "place {place}/10 thing {thing}/10");
+    }
+
+    #[test]
+    fn pattern_completion_answers_where_but_not_in_code() {
+        // "where do i live" -> imagine "live in _" -> place (baseline: thing).
+        let facts = [("bram","sundials","bergen"),("celia","accordions","paris"),("dario","lighthouses","naples"),
+            ("esme","tidepools","cornwall"),("finn","embroidery","dublin")];
+        let mut m = HybridModel::new();
+        m.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
+        for (n, t, p) in facts { m.learn("chat", &format!("{n} my name is {n} and i like {t} and i live in {p}. ")); }
+        for (n, t, p) in facts {
+            assert_eq!(fw(&m.generate(&format!("{n} where do i live"), 40)), Some(p));
+            assert_eq!(fw(&m.generate(&format!("{n} what do i like"), 40)), Some(t));
+        }
+        // Continuing a prefix must not skip the predictable successor
+        // ("greet" -> "println"): without the answering gate this emitted
+        // "() {\n    good morning..." (Set F protocol, verified to fail).
+        let progs = [
+            "fn main() {\n    let y = 7 * 6;\n    println!(\"{}\", y);\n}\n",
+            "fn square(n: u32) -> u32 {\n    n * n\n}\n",
+            "fn main() {\n    let mut total = 0;\n    total += 5;\n    println!(\"{}\", total);\n}\n",
+            "fn greet() {\n    println!(\"good morning\");\n}\n",
+            "fn main() {\n    if 4 > 2 {\n        println!(\"yes\");\n    }\n}\n",
+        ];
+        let mut c = HybridModel::new();
+        c.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
+        for round in 0..5 {
+            for (i, p) in progs.iter().enumerate() {
+                c.learn("teacher", &format!("{p}\n"));
+                if (round + i) % 2 == 0 { c.learn("teacher", "this is an apple. an apple is a fruit. "); }
+            }
+        }
+        assert_eq!(c.complete("fn greet", 60), "() {\n    println!(\"good morning\");\n}");
     }
 
     #[test]
