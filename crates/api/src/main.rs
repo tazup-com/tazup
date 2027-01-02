@@ -1097,6 +1097,25 @@ mod tests {
     }
 
     #[test]
+    fn k5_logs_with_capitals_replay() {
+        // The public log stores raw text as typed; pre-capitals brains folded it. Replay now learns
+        // those capitals with SHIFT; it must just work.
+        let path = std::env::temp_dir().join(format!("tazup_k5_{}.jsonl", std::process::id()));
+        let lines = [
+            r#"{"ts":1,"ip":"x","author":"Matt","text":"My name is Matt and I live in Hawaii.","reply":"hi"}"#,
+            r#"{"ts":2,"ip":"x","author":"Matt","text":"What is my name","reply":"matt"}"#,
+            r#"{"ts":3,"ip":"x","author":"Matt","text":"fn v() -> Vec<u8> {\n    Vec::new()\n}\n\n","reply":"","lesson":true}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let mut st = State::new();
+        st.log_path = None;
+        st.replay_log(&path.to_string_lossy());
+        assert_eq!(st.messages.len(), 3);
+        assert!(st.model.total_chars_learned() > 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn heartbeat_awards_and_validates() {
         let state = Arc::new(Mutex::new(State::new()));
         let (status, _) = handle(

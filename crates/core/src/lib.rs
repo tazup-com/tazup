@@ -260,8 +260,12 @@ mod tests {
 
 // Alphabet 63 -> 70 (2027-01-02): appended % \ ` ^ ~ @ $ (remainder, escapes, operators), at the
 // end so every existing symbol keeps its index. Capitals are a separate proposal.
-const SYMBOLS: &str = " abcdefghijklmnopqrstuvwxyz.,;:(){}[]\"'!?=+-*/<>&|_#0123456789\n%\\`^~@$";
-const VOCAB: usize = 70;
+// Capitals (2027-01-02, option C, docs/capitals-design.md): one shift symbol. An uppercase letter is
+// read as SHIFT + the lowercase letter, so words keep their (lowercase) identity for binding while
+// the symbol stream, and episodic replay, keep the case.
+const SYMBOLS: &str = " abcdefghijklmnopqrstuvwxyz.,;:(){}[]\"'!?=+-*/<>&|_#0123456789\n%\\`^~@$⇧";
+const VOCAB: usize = 71;
+const SHIFT: char = '⇧';
 fn char_idx(c: char) -> Option<usize> { SYMBOLS.chars().position(|x| x == c) }
 fn idx_char(i: usize) -> char { SYMBOLS.chars().nth(i).unwrap_or(' ') }
 const HIDDEN: usize = 2048;
@@ -283,6 +287,14 @@ const RECENT_BONUS: f64 = 0.0; // swept 0.5/1/2: no preschool gain, kept off
 /// genericness penalty), per user principle 2026-12-31 — behavior
 /// emerges from learning/interaction, not hand-coded word lists.
 /// (len>=2 is orthographic: single letters carry no word identity.)
+/// Append one decoded symbol to the output text: SHIFT + a letter becomes the uppercase letter.
+/// A SHIFT before a non-letter, a repeated SHIFT, or a trailing SHIFT leaves no trace.
+fn push_symbol(out: &mut String, shift_pending: &mut bool, ch: char) {
+    if ch == SHIFT { *shift_pending = true; return; }
+    if *shift_pending && ch.is_ascii_lowercase() { out.push(ch.to_ascii_uppercase()); } else { out.push(ch); }
+    *shift_pending = false;
+}
+
 /// Orthographic word character (same rule absorb_char uses).
 fn is_word_char(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
 
@@ -565,7 +577,7 @@ impl HybridModel {
     pub fn debug_candidates(&self, seed: &str) -> Vec<(String, f64)> {
         let mut m = self.clone();
         m.begin_context();
-        for c in seed.chars() { m.absorb_char(c, false); }
+        for c in seed.chars() { m.absorb_raw(c, false); }
         m.complete_word(false);
         let _ = m.distribution();
         let cache = m.candidate_cache.borrow();
@@ -582,7 +594,7 @@ impl HybridModel {
     pub fn debug_char(&self, seed: &str) -> (Vec<(char, f64)>, Vec<(char, f64)>, String) {
         let mut m = self.clone();
         m.begin_context();
-        for c in seed.chars() { m.absorb_char(c, false); }
+        for c in seed.chars() { m.absorb_raw(c, false); }
         let top = |d: [f64; VOCAB]| {
             let mut v: Vec<(char, f64)> = (0..VOCAB).map(|i| (idx_char(i), d[i])).collect();
             v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
@@ -817,6 +829,27 @@ impl HybridModel {
         }
     }
 
+    /// Read one raw input character: an uppercase ASCII letter is SHIFT then the letter. SHIFT goes
+    /// straight to the char layer (it neither ends nor starts a word), so binding sees "vec".
+    fn absorb_raw(&mut self, raw: char, learn: bool) {
+        if raw.is_ascii_uppercase() { self.char_step(SHIFT, learn); }
+        self.absorb_char(raw, learn);
+    }
+
+    /// Surprise (bits) of one raw character, then absorb it. A capital costs bits(SHIFT) +
+    /// bits(letter): surprise stays per original character.
+    fn raw_bits(&mut self, raw: char, learn: bool) -> f64 {
+        let mut bits = 0.0;
+        if raw.is_ascii_uppercase() {
+            bits += -self.distribution()[char_idx(SHIFT).unwrap()].max(1e-12).log2();
+            self.char_step(SHIFT, learn);
+        }
+        let idx = char_idx(raw.to_ascii_lowercase()).unwrap_or(0);
+        bits += -self.distribution()[idx].max(1e-12).log2();
+        self.absorb_char(raw, learn);
+        bits
+    }
+
     /// Hybrid next-char distribution at the current position.
     fn distribution(&self) -> [f64; VOCAB] {
         // Sequence side = char layer + episodic memory (exact repeated
@@ -1037,7 +1070,7 @@ impl HybridModel {
         m.begin_context();
         m.answering = turn_end;
         for c in seed.chars() {
-            m.absorb_char(c, false);
+            m.absorb_raw(c, false);
         }
         // Only complete a trailing word; code prompts ending in a
         // symbol (quote, brace, paren) must not get a corrupting space.
@@ -1045,6 +1078,7 @@ impl HybridModel {
             m.absorb_char(' ', false);
         }
         let mut out = String::new();
+        let mut shift_pending = false;
         for _ in 0..max_chars {
             let dist = m.distribution();
             let mut best = 0usize;
@@ -1052,8 +1086,8 @@ impl HybridModel {
                 if dist[i] > dist[best] { best = i; }
             }
             let ch = idx_char(best);
-            out.push(ch);
-            m.absorb_char(ch, false);
+            push_symbol(&mut out, &mut shift_pending, ch);
+            if ch == SHIFT { m.char_step(SHIFT, false); } else { m.absorb_char(ch, false); }
             // A blank line ends a reply/program (paragraph boundary).
             if out.ends_with("\n\n") { break; }
             // Sentence-end double space, but never indentation.
@@ -1102,12 +1136,8 @@ impl Model for HybridModel {
         let mut bits = 0.0;
         let mut n = 0usize;
         for raw in text.chars() {
-            let c = raw.to_ascii_lowercase();
-            let idx = char_idx(c).unwrap_or(0);
-            let p = self.distribution()[idx];
-            bits += -p.max(1e-12).log2();
+            bits += self.raw_bits(raw, true);
             n += 1;
-            self.absorb_char(raw, true);
         }
         self.total_chars += n as u64;
         self.seq += 1;
@@ -1133,11 +1163,8 @@ impl Model for HybridModel {
         let mut bits = 0.0;
         let mut n = 0usize;
         for raw in text.chars() {
-            let c = raw.to_ascii_lowercase();
-            let idx = char_idx(c).unwrap_or(0);
-            bits += -m.distribution()[idx].max(1e-12).log2();
+            bits += m.raw_bits(raw, false);
             n += 1;
-            m.absorb_char(raw, false);
         }
         if n == 0 { 0.0 } else { bits / n as f64 }
     }
@@ -1393,6 +1420,33 @@ mod hybrid_tests {
         let mut seen = std::collections::HashSet::new();
         assert!(SYMBOLS.chars().all(|c| seen.insert(c)), "duplicate symbol");
         for c in "%\\`^~@$".chars() { assert!(char_idx(c).is_some(), "{c:?} unrepresentable"); }
+    }
+
+    #[test]
+    fn shift_decoder_edge_cases() {
+        let fold = |syms: &str| { let mut o = String::new(); let mut p = false; for c in syms.chars() { push_symbol(&mut o, &mut p, c); } o };
+        assert_eq!(fold("⇧vec"), "Vec");
+        assert_eq!(fold("abc⇧"), "abc", "trailing shift leaves no trace");
+        assert_eq!(fold("⇧(x"), "(x", "shift before a non-letter is dropped");
+        assert_eq!(fold("⇧⇧ok"), "Ok", "double shift acts once");
+        assert_eq!(fold("⇧m⇧a⇧x"), "MAX", "all-caps word");
+        assert_eq!(fold("⇧1x"), "1x", "shift before a digit is dropped");
+    }
+
+    #[test]
+    fn capitals_round_trip_and_keep_word_identity() {
+        let mut m = HybridModel::new();
+        for _ in 0..5 { m.learn("teacher", "fn big() -> Vec<u8> {\n    const MAX: u8 = 9;\n    vec![MAX]\n}\n\n"); }
+        assert_eq!(m.complete("fn big", 80), "() -> Vec<u8> {\n    const MAX: u8 = 9;\n    vec![MAX]\n}");
+        // Binding identity: a capitalised fact answers a lowercase question and vice versa.
+        let mut e = HybridModel::new();
+        e.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
+        e.learn("chat", "Bram my name is Bram and I like sundials. ");
+        e.learn("chat", "celia my name is celia and i like accordions. ");
+        assert_eq!(fw(&e.generate("bram what is my name", 40)).map(|w| w.to_ascii_lowercase()), Some("bram".into()));
+        assert_eq!(fw(&e.generate("Celia what is my name", 40)).map(|w| w.to_ascii_lowercase()), Some("celia".into()));
+        // Surprise is per original character: "Vec" counts as 3 characters.
+        assert!(m.surprise("Vec").is_finite());
     }
 
     #[test]
