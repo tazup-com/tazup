@@ -98,7 +98,9 @@ impl TestDetail {
 
 /// Latest harness scores, updated on each deploy that re-runs gates.
 /// Source of truth for history: docs/test-history.md.
-const SCORES_JSON: &str = "{\"updated\":\"2027-01-01\",\"brain_quality_bars\":\"10/10\",\"paraphrase\":\"20/20\",\"hello_world\":\"20/20\",\"preschool\":\"4/6\",\"rust_completion\":\"9/10\",\"rust_fresh\":\"10/10\",\"small_programs\":\"10/10\",\"small_rustc\":\"5/5\",\"rustc_hello\":\"PASS\"}";
+/// Published scores: written by `scripts/gate.sh --write-scores` from a green gate run and checked
+/// by every gate run ("published scores match measured"), so /status cannot drift from the gate.
+const SCORES_JSON: &str = include_str!("../../../docs/scores.json");
 
 struct State {
     model: HybridModel,
@@ -1356,6 +1358,17 @@ mod tests {
         let (_, status_after) = handle(&st, "GET", "/status", "", "127.0.0.1");
         assert_eq!(keys(&status_before), keys(&status_after), "/status keeps exactly its keys");
         assert!(status_after.contains("\"tests\":2"));
+    }
+
+    #[test]
+    fn s1_status_scores_are_the_gate_published_file() {
+        let st = lesson_state(None);
+        let (_, status) = handle(&st, "GET", "/status", "", "127.0.0.1");
+        let file = include_str!("../../../docs/scores.json").trim();
+        assert!(status.contains(&format!("\"scores\":{file}")), "status must embed docs/scores.json");
+        for k in ["brain_quality_bars", "paraphrase", "hello_world", "preschool", "rust_completion", "rust_fresh", "small_programs", "small_rustc", "rustc_hello"] {
+            assert!(file.contains(&format!("\"{k}\":")), "existing score key {k} kept");
+        }
     }
 
     #[test]

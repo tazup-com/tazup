@@ -12,18 +12,23 @@ teaching, may become recitable), `test` (token-gated public result,
 shows live counts of each plus the latest scores from `/status`, refreshed
 every 5 seconds, so teaching and its effect are visible in realtime.
 
-## Current scores (gate re-run on main ddf2505, 2027-01-01 23:25 HST)
+## Current scores (gate on main, 2027-01-02; source of truth: [scores.json](scores.json))
+
+`/status` serves `docs/scores.json`, which `scripts/gate.sh --write-scores` writes from a green gate run;
+every gate run fails if the published file and the measured values disagree.
 
 | measure | score | bar |
 |---|---|---|
-| brain quality bars | **10/10** | 10/10 |
-| paraphrase QA | 20/20 | >= 15/20 |
+| brain quality bars (and capitalised) | **10/10** | 10/10 |
+| paraphrase QA (preschool-stream protocol) | 20/20 | >= 15/20 |
 | hello world facts | 20/20 | >= 15/20 |
 | preschool (first-answer) | 4/6 | >= 4/6 |
 | Rust completion Set R | 9/10 | >= 8/10 |
 | Rust fresh Set F | 10/10 | >= 8/10 |
-| small programs Set S exact | 10/10 | >= 8/10 |
-| small programs rustc compile+run | 5/5 | >= 4/5 |
+| small programs Set S exact / rustc | 10/10 / 5/5 | >= 8/10 / >= 4/5 |
+| fizzbuzz (needs %) rustc | PASS | PASS |
+| capitals (Vec, String, Option, Result) exact / rustc | 10/10 / 5/5 | >= 8/10 / >= 4/5 |
+| machine teacher, budget 3: Set S / held-out | 6/6 / 5/5 | >= 5 / >= 4 |
 | rustc hello world | PASS | PASS |
 | retention W3 / correction W2 | 8/10 / 3/4 | >= 8/10 / >= 3/4 |
 

@@ -17,3 +17,13 @@ Bars:
 - S3 /status keys unchanged; the `scores` object keeps every existing key name (additive only).
 - S4 docs/test-history.md "Current scores" matches docs/scores.json.
 - S5 gate.sh GATE PASS from a clean clone; workspace tests pass.
+
+## Results (tazup-claude)
+- S1 PASS: /status embeds docs/scores.json verbatim (API unit test); values are the gate's measured ones
+  (rust_completion 9/10, paraphrase 20/20, plus new keys fizzbuzz_rustc, rust_capitals, capitals_rustc,
+  teacher_budget3, teacher_heldout_budget3).
+- S2 PASS: setting rust_completion back to "10/10" in docs/scores.json makes gate.sh FAIL on "published
+  scores match measured" and prints both; restoring the file passes.
+- S3 PASS: /status keys unchanged; every existing score key kept.
+- S4 PASS: test-history "Current scores" rewritten from docs/scores.json.
+- S5: see the PR (clean clone).
