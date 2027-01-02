@@ -12,12 +12,12 @@ teaching, may become recitable), `test` (token-gated public result,
 shows live counts of each plus the latest scores from `/status`, refreshed
 every 5 seconds, so teaching and its effect are visible in realtime.
 
-## Current scores (deploy 57 gates, 2027-01-01)
+## Current scores (gate re-run on main ddf2505, 2027-01-01 23:25 HST)
 
 | measure | score | bar |
 |---|---|---|
-| brain quality bars | **9/10** | 10/10 |
-| paraphrase QA (sole miss) | 13/20 | >= 15/20 |
+| brain quality bars | **10/10** | 10/10 |
+| paraphrase QA | 20/20 | >= 15/20 |
 | hello world facts | 20/20 | >= 15/20 |
 | preschool (first-answer) | 4/6 | >= 4/6 |
 | Rust completion Set R | 9/10 | >= 8/10 |
