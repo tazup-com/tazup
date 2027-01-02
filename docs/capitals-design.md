@@ -35,9 +35,10 @@ adds one symbol, keeps binding identity, and makes exact code replay automatic. 
 - Output: the decoder emits `⇧` like any symbol and folds `⇧`+letter back into one uppercase letter in
   the returned text.
 - Surprise is reported per original character: bits(`⇧`) + bits(letter) count as one char.
-- Episodic memory stores `⇧` like any symbol, so replay is exact. Existing logs replay unchanged
-  (they never contained capitals after lowercasing... they did contain them as input, which is now
-  learned with shift; see bar K5).
+- Episodic memory stores `⇧` like any symbol, so replay is exact. Existing public logs contain capitals
+  as typed (the log stores raw text; only the brain lowercased it). After the change, a replay learns
+  those capitals with shift instead of folding them, so live scores may shift slightly; K5 checks the
+  replay itself is safe.
 
 ## Bars (declared now, measured after code)
 - K1 new harness `rust_capitals`: five programs using `Vec`, `String`, `Option`/`Some`/`None`,
