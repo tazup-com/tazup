@@ -1076,6 +1076,27 @@ mod tests {
     }
 
     #[test]
+    fn a6_logs_written_before_the_alphabet_change_replay() {
+        // Pre-change public log lines (chat, quiz, lesson, url) containing symbols that used to be
+        // unrepresentable; the brain is rebuilt from the log, so replay must just work.
+        let path = std::env::temp_dir().join(format!("tazup_a6_{}.jsonl", std::process::id()));
+        let lines = [
+            r#"{"ts":1,"ip":"x","author":"matt","text":"my name is matt and 100% of $5 is ~5 @home","reply":"hi"}"#,
+            r#"{"ts":2,"ip":"x","author":"matt","text":"what is my name","reply":"matt"}"#,
+            r#"{"ts":3,"ip":"x","author":"matt","text":"fn r(n: u32) -> u32 {\n    n % 2 ^ 1\n}\n\n","reply":"","lesson":true}"#,
+            r#"{"ts":4,"ip":"x","author":"matt","text":"url","reply":"","learned":"a back\\slash and `tick`"}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let mut st = State::new();
+        st.log_path = None;
+        st.replay_log(&path.to_string_lossy());
+        assert_eq!(st.messages.len(), 4);
+        assert_eq!(st.messages.iter().filter(|m| m.lesson).count(), 1);
+        assert!(st.model.total_chars_learned() > 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn heartbeat_awards_and_validates() {
         let state = Arc::new(Mutex::new(State::new()));
         let (status, _) = handle(

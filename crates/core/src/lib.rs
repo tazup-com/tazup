@@ -258,8 +258,10 @@ mod tests {
 // picks match the tested model exactly. Alphabet: space + a-z.
 // ---------------------------------------------------------------------------
 
-const SYMBOLS: &str = " abcdefghijklmnopqrstuvwxyz.,;:(){}[]\"'!?=+-*/<>&|_#0123456789\n";
-const VOCAB: usize = 63;
+// Alphabet 63 -> 70 (2027-01-02): appended % \ ` ^ ~ @ $ (remainder, escapes, operators), at the
+// end so every existing symbol keeps its index. Capitals are a separate proposal.
+const SYMBOLS: &str = " abcdefghijklmnopqrstuvwxyz.,;:(){}[]\"'!?=+-*/<>&|_#0123456789\n%\\`^~@$";
+const VOCAB: usize = 70;
 fn char_idx(c: char) -> Option<usize> { SYMBOLS.chars().position(|x| x == c) }
 fn idx_char(i: usize) -> char { SYMBOLS.chars().nth(i).unwrap_or(' ') }
 const HIDDEN: usize = 2048;
@@ -1383,6 +1385,14 @@ mod hybrid_tests {
             let ok = facts.iter().filter(|(n, _, _)| fw(&m.generate(&format!("{n} {q}"), 40)) == Some(*n)).count();
             assert!(ok >= 14, "{q:?}: {ok}/15");
         }
+    }
+
+    #[test]
+    fn alphabet_is_consistent_and_holds_rust_symbols() {
+        assert_eq!(SYMBOLS.chars().count(), VOCAB);
+        let mut seen = std::collections::HashSet::new();
+        assert!(SYMBOLS.chars().all(|c| seen.insert(c)), "duplicate symbol");
+        for c in "%\\`^~@$".chars() { assert!(char_idx(c).is_some(), "{c:?} unrepresentable"); }
     }
 
     #[test]
