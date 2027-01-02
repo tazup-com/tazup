@@ -263,6 +263,11 @@ const VOCAB: usize = 63;
 fn char_idx(c: char) -> Option<usize> { SYMBOLS.chars().position(|x| x == c) }
 fn idx_char(i: usize) -> char { SYMBOLS.chars().nth(i).unwrap_or(' ') }
 const HIDDEN: usize = 2048;
+/// Episodic context lengths (symbols). Longest seen wins.
+const EPI_ORDERS: [usize; 6] = [4, 6, 8, 12, 16, 24];
+const EPI_MAX: usize = 24;
+/// First-sighting filter size: 2^25 bits = 4 MiB, fixed.
+const EPI_FILTER_BITS: usize = 1 << 25;
 const LR: f64 = 0.15;
 const DECAY: f64 = 0.5;
 const DIR_W: f64 = 1.0;
@@ -432,6 +437,21 @@ pub struct HybridModel {
     in_state: Vec<bool>,
     space_units: [usize; 8],
     prev_units: Option<[usize; 8]>,
+    /// Episodic sequence memory: hashed exact context (several lengths)
+    /// -> next-symbol counts. Consulted only where the current context
+    /// was seen before; silent on novel text.
+    epi: std::sync::Arc<HashMap<u64, Vec<(u8, u32)>>>,
+    /// First-sighting filter: one bit per hashed (context, next symbol).
+    /// A pair gets a real entry only when seen a second time (starting at
+    /// count 2), since a once-seen context carries zero trust anyway.
+    /// Fixed size, allocated on first episodic learn. Shared copy-on-write
+    /// so generate()'s clone does not copy it.
+    epi_seen: std::sync::Arc<Vec<u64>>,
+    hist: Vec<u8>,
+    /// Sources whose text may become recitable (deliberate lessons).
+    /// Chatter, quizzes and URLs still teach the char and binding layers.
+    episodic_sources: Vec<String>,
+    epi_learning: bool,
     prediction: [f64; VOCAB],
     step_count: u64,
     assoc: HashMap<String, HashMap<String, f64>>,
@@ -463,6 +483,11 @@ impl HybridModel {
             in_state: vec![false; HIDDEN],
             space_units: build_units(4242),
             prev_units: None,
+            epi: std::sync::Arc::new(HashMap::new()),
+            epi_seen: std::sync::Arc::new(Vec::new()),
+            hist: Vec::new(),
+            episodic_sources: vec!["teacher".to_string()],
+            epi_learning: false,
             prediction: [1.0 / VOCAB as f64; VOCAB],
             step_count: 0,
             assoc: HashMap::new(),
@@ -543,6 +568,9 @@ impl HybridModel {
         (top(m.prediction), top(m.distribution()), m.partial.clone())
     }
 
+    /// Episodic memory size (distinct contexts), for status/cost reporting.
+    pub fn episodic_contexts(&self) -> usize { self.epi.len() }
+
     pub fn knows_word(&self, w: &str) -> bool {
         self.content_vocab.contains(w)
     }
@@ -554,6 +582,13 @@ impl HybridModel {
 
     fn char_step(&mut self, input: char, learn: bool) {
         let actual = char_idx(input).unwrap_or(0);
+        if learn && self.epi_learning {
+            for &l in EPI_ORDERS.iter() {
+                if let Some(k) = self.epi_key(l) { self.epi_observe(k, actual as u8); }
+            }
+        }
+        self.hist.push(actual as u8);
+        if self.hist.len() > 2 * EPI_MAX { self.hist.drain(..self.hist.len() - EPI_MAX); }
         if learn && self.step_count > 0 {
             for c in 0..VOCAB {
                 let error = (if c == actual { 1.0 } else { 0.0 }) - self.prediction[c];
@@ -597,6 +632,64 @@ impl HybridModel {
         }
         self.step_count += 1;
         self.prediction = self.predict_from_state();
+    }
+
+    /// Count one (context, next) observation, via the first-sighting filter.
+    fn epi_observe(&mut self, k: u64, next: u8) {
+        let epi = std::sync::Arc::make_mut(&mut self.epi);
+        if let Some(e) = epi.get_mut(&k) {
+            match e.iter_mut().find(|(c, _)| *c == next) {
+                Some(x) => x.1 += 1,
+                None => if Self::seen_before(&mut self.epi_seen, k, next) { e.push((next, 2)); },
+            }
+        } else if Self::seen_before(&mut self.epi_seen, k, next) {
+            epi.insert(k, vec![(next, 2)]);
+        }
+    }
+
+    /// Test-and-set the pair's bit; true if it was already set.
+    fn seen_before(bits: &mut std::sync::Arc<Vec<u64>>, k: u64, next: u8) -> bool {
+        let bits = std::sync::Arc::make_mut(bits);
+        if bits.is_empty() { bits.resize(EPI_FILTER_BITS / 64, 0); }
+        let h = (k ^ (next as u64).wrapping_mul(0x9e3779b97f4a7c15)).wrapping_mul(0xff51afd7ed558ccd);
+        let i = (h >> 7) as usize % EPI_FILTER_BITS;
+        let (w, b) = (i / 64, 1u64 << (i % 64));
+        let was = bits[w] & b != 0;
+        bits[w] |= b;
+        was
+    }
+
+    /// Which learn sources may become recitable (default: "teacher").
+    pub fn set_episodic_sources(&mut self, sources: &[&str]) {
+        self.episodic_sources = sources.iter().map(|s| s.to_string()).collect();
+    }
+
+    /// Hash of the last `l` symbols (with `l` folded in), if that many exist.
+    fn epi_key(&self, l: usize) -> Option<u64> {
+        if self.hist.len() < l { return None; }
+        let mut h: u64 = 0xcbf29ce484222325 ^ l as u64;
+        for &c in &self.hist[self.hist.len() - l..] {
+            h ^= c as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        Some(h)
+    }
+
+    /// Longest previously seen context's next-symbol distribution and its
+    /// confidence (n_top-1)/(n_total+1): only *repeated*, deterministic
+    /// sequences are trusted; a once-seen context carries zero weight.
+    fn episodic(&self) -> Option<([f64; VOCAB], f64, usize)> {
+        for &l in EPI_ORDERS.iter().rev() {
+            let Some(k) = self.epi_key(l) else { continue };
+            if let Some(e) = self.epi.get(&k) {
+                let total: u32 = e.iter().map(|x| x.1).sum();
+                let top = e.iter().map(|x| x.1).max().unwrap_or(0);
+                let mut d = [0.0f64; VOCAB];
+                for &(c, n) in e { d[c as usize] = n as f64 / total as f64; }
+                return Some((d, (top as f64 - 1.0).max(0.0) / (total as f64 + 1.0), l));
+            }
+        }
+        None
     }
 
     fn predict_from_state(&self) -> [f64; VOCAB] {
@@ -676,7 +769,25 @@ impl HybridModel {
 
     /// Hybrid next-char distribution at the current position.
     fn distribution(&self) -> [f64; VOCAB] {
-        let p_char = self.prediction;
+        // Sequence side = char layer + episodic memory (exact repeated
+        // sequences). Binding is applied on top of it, so at word starts
+        // binding still chooses *which* word.
+        let epi = self.episodic();
+        // One trust value t = repeat-trust x matched length / EPI_MAX,
+        // used both to mix replay into the sequence side and to make
+        // binding defer: a long, repeated, exact episode (memorized code)
+        // dominates; short common fragments (" my name " in a question)
+        // barely move anything.
+        let defer = epi.as_ref().map_or(0.0, |e| e.1 * e.2 as f64 / EPI_MAX as f64);
+        let p_char = match epi {
+            Some((d, _, _)) => {
+                let w = defer;
+                let mut out = [0.0f64; VOCAB];
+                for i in 0..VOCAB { out[i] = (1.0 - w) * self.prediction[i] + w * d[i]; }
+                out
+            }
+            None => self.prediction,
+        };
         let mut cache = self.candidate_cache.borrow_mut();
         let cached = {
             let stale = cache.as_ref().map(|(v, _)| *v != self.cue_version).unwrap_or(true);
@@ -767,7 +878,7 @@ impl HybridModel {
             .collect();
         if candidates.is_empty() { return p_char; }
         let max_assoc = candidates.iter().map(|c| c.1).fold(f64::MIN, f64::max);
-        let g = 0.9 * (1.0 - (-max_assoc.exp()).exp()); // gate from penalized score, always in [0,0.9)
+        let g = 0.9 * (1.0 - (-max_assoc.exp()).exp()) * (1.0 - defer); // gate from penalized score, always in [0,0.9)
         let z: f64 = candidates.iter().map(|c| c.1.exp()).sum();
         let mut p_bind = [0.0f64; VOCAB];
         // Boundary delegation: the binding layer knows *that* a word
@@ -819,6 +930,7 @@ impl HybridModel {
         self.touched.clear();
         self.prediction = [1.0 / VOCAB as f64; VOCAB];
         self.prev_units = None;
+        self.hist.clear();
         self.recent.clear();
         self.cue_version += 1;
         self.partial.clear();
@@ -882,12 +994,13 @@ impl HybridModel {
                 if n >= 40 { break; }
             }
         }
-        out.trim_start_matches(' ').trim_end().to_string()
+        if turn_end { out.trim_start_matches(' ').trim_end().to_string() } else { out.trim_end().to_string() }
     }
 }
 
 impl Model for HybridModel {
     fn learn(&mut self, source: &str, text: &str) -> LearningEvent {
+        self.epi_learning = self.episodic_sources.iter().any(|s| s == source);
         let mut bits = 0.0;
         let mut n = 0usize;
         for raw in text.chars() {
@@ -1037,6 +1150,24 @@ mod hybrid_tests {
         // is complete, so the reply does not continue that word.
         m.learn("teach", "hello. my name is matt. i am matt and i like halo. ");
         assert_eq!(fw(&m.generate("what is my name", 140)), Some("matt"));
+    }
+
+    #[test]
+    fn episodic_trusts_only_repeated_sequences() {
+        // One-shot teaching must not be recited verbatim; a program
+        // read five times must be replayed exactly.
+        let mut m = HybridModel::new();
+        m.learn("teacher", "zq vexo plim trabu.\n\n");
+        m.begin_context();
+        for c in "zq vexo p".chars() { m.absorb_char(c, false); }
+        assert!(m.episodic().map_or(true, |e| e.1 == 0.0), "once-seen context must carry no trust");
+        // Repeated chatter (non-lesson source) never becomes recitable.
+        let mut c = HybridModel::new();
+        for _ in 0..30 { c.learn("chat", "hello everyone this is fun. hello hello hello. "); }
+        assert_eq!(c.episodic_contexts(), 0, "chat must not enter episodic memory");
+        let prog = "fn greet() {\n    println!(\"good morning\");\n}\n\n";
+        for _ in 0..5 { m.learn("teacher", prog); }
+        assert_eq!(m.complete("fn greet() {\n    println!(\"good", 40), " morning\");\n}");
     }
 
     #[test]
