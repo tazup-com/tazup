@@ -1166,10 +1166,13 @@ mod hybrid_tests {
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. \
             tazup is a movement to raise an ai on devices people provision, \
             for the benefit of all life. talk to me and watch me learn. ");
-        for (name, thing) in facts {
+        let stream: Vec<&str> = include_str!("../examples/data/preschool_stream.txt").lines().collect();
+        for (i, (name, thing)) in facts.iter().enumerate() {
             m.learn("teach", &format!(
                 "hello. my name is {name}. i am {name} and i like {thing}. nice to meet you. "
             ));
+            // Realistic preschool stream (founder ruling, option a).
+            m.learn("chat", stream[i]);
         }
         let mut hello = 0;
         let mut paraphrase = 0;

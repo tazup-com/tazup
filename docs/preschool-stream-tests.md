@@ -24,3 +24,13 @@ Step 2, lane 2b bars under the new protocol (same intent as docs/cue-gating-test
 - N2 held-out surprise <= 5.4422. N3 no word/cue literals, no new tuned constants.
 Variants to measure in step 2: main (gate), v1 (no gate), v3 (no gate + episode-frequency genericness),
 v3' (gate ranked by episode frequency instead of raw count). Every variant is logged.
+
+## Step 1 re-baseline (main 28cfab5 brain, new protocol), measured after the protocol change, before any variant
+- brain_quality and fresh (identical): all 20/20 / 5/5 / 10/10 except paraphrase-qa 14/20 (was 13/20).
+- cue_gating matrix: worst who am i 19, **tell me my name 19 (was 0)**, **do you know my name 0 (was
+  19-20)**, what is my name 19, thing-is-what 20, person-called 20.
+- hybrid_hello_world prompts (example hello_unit_probe): hello 20, what-i-like 20, person-called 20,
+  reverse 20. Workspace tests pass.
+Observation: with "me" frequent, "tell me my name" is fixed; "you" now occurs in only 2 stream
+episodes (count 2 < name 3), becomes the rarest cue and breaks "do you know my name". Same mechanism,
+different word: the single-rarest gate is still deciding by coincidence.
