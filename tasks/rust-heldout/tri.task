@@ -1,0 +1,9 @@
+prefix fn tri
+expect 10\n
+---
+fn tri(n: u32) -> u32 {
+    n * (n + 1) / 2
+}
+fn main() {
+    println!("{}", tri(4));
+}
