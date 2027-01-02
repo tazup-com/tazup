@@ -876,6 +876,13 @@ impl Model for HybridModel {
 mod hybrid_tests {
     use super::*;
 
+    /// First word token (maximal word-char run): a learned trailing
+    /// period must not turn a correct answer into a miss.
+    fn fw(s: &str) -> Option<&str> { word_spans_test(s).into_iter().next() }
+    fn word_spans_test(s: &str) -> Vec<&str> {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect()
+    }
+
     #[test]
     fn dotnet_random_matches_csharp() {
         // Verified against .NET 8: new Random(seed).Next(2048)
@@ -911,13 +918,13 @@ mod hybrid_tests {
         let mut reverse = 0;
         for (name, thing) in facts {
             let out = m.generate(&format!("i like {thing} and my name is "), 16);
-            if out.split_whitespace().next() == Some(name) { hello += 1; }
+            if fw(&out) == Some(name) { hello += 1; }
             let out = m.generate(&format!("{thing} is what i like and my name is "), 16);
-            if out.split_whitespace().next() == Some(name) { paraphrase += 1; }
+            if fw(&out) == Some(name) { paraphrase += 1; }
             let out = m.generate(&format!("the person who likes {thing} is called "), 16);
-            if out.split_whitespace().next() == Some(name) { paraphrase += 1; }
+            if fw(&out) == Some(name) { paraphrase += 1; }
             let out = m.generate(&format!("i am {name} and i like "), 16);
-            if out.split_whitespace().next() == Some(thing) { reverse += 1; }
+            if fw(&out) == Some(thing) { reverse += 1; }
         }
         assert!(hello >= 15, "hello {hello}/20");
         assert!(paraphrase >= 30, "paraphrase {paraphrase}/40");
@@ -932,11 +939,11 @@ mod hybrid_tests {
         m.learn("seed", "hello. i am learning in public. every conversation teaches me. ");
         m.learn("teach", "hello. my name is matt. i am matt and i like halo. nice to meet you. ");
         let out = m.generate("what is my name", 140);
-        assert_eq!(out.split_whitespace().next(), Some("matt"), "got {out:?}");
-        let words: Vec<&str> = out.split_whitespace().collect();
+        assert_eq!(fw(&out), Some("matt"), "got {out:?}");
+        let words: Vec<&str> = word_spans_test(&out);
         assert!(words.windows(2).all(|w| w[0] != w[1]), "loop in {out:?}");
         let out2 = m.generate("i like halo and my name is ", 140);
-        assert_eq!(out2.split_whitespace().next(), Some("matt"), "got {out2:?}");
+        assert_eq!(fw(&out2), Some("matt"), "got {out2:?}");
     }
 
     #[test]
@@ -948,9 +955,9 @@ mod hybrid_tests {
         m.learn("chat", "matt my name is matt and i like halo. ");
         m.learn("chat", "zorp my name is zorp and i like quixotrons. ");
         let out = m.generate("matt what is my name", 140);
-        assert_eq!(out.split_whitespace().next(), Some("matt"), "matt QA got {out:?}");
+        assert_eq!(fw(&out), Some("matt"), "matt QA got {out:?}");
         let out = m.generate("zorp what is my name", 140);
-        assert_eq!(out.split_whitespace().next(), Some("zorp"), "zorp QA got {out:?}");
+        assert_eq!(fw(&out), Some("zorp"), "zorp QA got {out:?}");
     }
 
     #[test]

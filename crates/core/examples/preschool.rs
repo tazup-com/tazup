@@ -1,5 +1,8 @@
 use tazup_core::{HybridModel, Model};
-fn first(s: &str) -> &str { s.split_whitespace().next().unwrap_or("") }
+// Word tokens = maximal word-char runs, so a learned trailing "." does
+// not turn a correct answer ("fruit.") into a miss.
+fn first(s: &str) -> &str { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("") }
+fn words(s: &str) -> Vec<&str> { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect() }
 fn main() {
     let mut m = HybridModel::new();
     m.learn("seed", "hello. i am learning in public. every conversation teaches me. tazup is a movement to raise an ai on devices people provision, for the benefit of all life. talk to me and watch me learn. ");
@@ -28,7 +31,7 @@ fn main() {
     let mut score = 0;
     for (q, expect) in qa {
         let a = m.generate(q, 100);
-        let ok = a.split_whitespace().any(|w| w == expect);
+        let ok = words(&a).iter().any(|w| *w == expect);
         if ok { score += 1; }
         println!("{q:?} -> {a:?} expect-contains {expect} {}", if ok {"OK"} else {"MISS"});
     }

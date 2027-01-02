@@ -1,5 +1,8 @@
 use tazup_core::{HybridModel, Model};
-fn first(s: &str) -> &str { s.split_whitespace().next().unwrap_or("") }
+// Word tokens = maximal word-char runs, so a learned trailing "." does
+// not turn a correct answer ("fruit.") into a miss.
+fn first(s: &str) -> &str { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("") }
+fn words(s: &str) -> Vec<&str> { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect() }
 fn main() {
     let facts = [
         ("bram","sundials","bergen"),("celia","accordions","paris"),("dario","lighthouses","naples"),
@@ -42,7 +45,7 @@ fn main() {
     let prompts = ["tell me a story", "what is the ocean", "how are you today", "describe a mountain", "what do birds do", "tell me about the moon", "what is a river", "describe the morning", "what do people eat", "tell me about trees"];
     for p in prompts {
         let a = m.generate(p, 300);
-        let words: Vec<&str> = a.split_whitespace().collect();
+        let words: Vec<&str> = words(&a);
         let mut ok = words.len() >= 3 && words.len() <= 40;
         for w in words.windows(3) { if w[0] == w[1] && w[1] == w[2] { ok = false; } }
         for w in words.windows(6) { if w[..3] == w[3..] { ok = false; } }

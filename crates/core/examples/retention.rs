@@ -1,5 +1,8 @@
 use tazup_core::{HybridModel, Model};
-fn first(s: &str) -> &str { s.split_whitespace().next().unwrap_or("") }
+// Word tokens = maximal word-char runs, so a learned trailing "." does
+// not turn a correct answer ("fruit.") into a miss.
+fn first(s: &str) -> &str { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).find(|w| !w.is_empty()).unwrap_or("") }
+fn words(s: &str) -> Vec<&str> { s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect() }
 fn main() {
     // W1: teach an article-like passage, quiz answerable + unanswerable.
     let article = "hawaii is a state in the united states. honolulu is the capital of hawaii. \
